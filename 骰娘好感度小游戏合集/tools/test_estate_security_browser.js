@@ -1,0 +1,27 @@
+'use strict';
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
+process.env.AFF_ESTATE_DATA_DIR=fs.mkdtempSync(path.join(os.tmpdir(),'estate-security-browser-'));
+const {chromium}=require('C:/Users/11209/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
+const {server,estateProfiles}=require('../renderer/server'),{createRulesRuntime}=require('../renderer/source_rules_runtime');
+const output=path.join(__dirname,'../tmp/工业经济联动-20261010');fs.mkdirSync(output,{recursive:true});
+async function main(){let browser;const errors=[],report={maturityUsesIsolatedFixture:true};await new Promise(r=>server.listen(0,'127.0.0.1',r));
+ try{
+  const base='http://127.0.0.1:'+server.address().port,r=createRulesRuntime();
+  const thief=r.seedProfile({id:'security-thief',name:'安保测试访客'},{coins:100000,syncVersion:1}),owner=r.seedProfile({id:'security-owner',name:'安保测试园主'},{coins:100000,syncVersion:1});
+  await r.estateCommand('farm',owner,['播种','1','wheat']);owner.estate.farm.plots[0].matureTime=Date.now()-1000;
+  for(const p of [thief,owner])await fetch(base+'/api/estate/ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({playerId:p.id,playerName:p.name,code:'654321',profile:p})});
+  browser=await chromium.launch({channel:'msedge',headless:true});
+  const login=async(p)=>{const context=await browser.newContext({viewport:{width:1440,height:1080}}),page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));await page.goto(base+'/estate/');await page.locator('#login-name').fill(p.name);await page.locator('#login-code').fill('654321');await page.locator('#btn-login-submit').click();await page.waitForFunction(id=>currentSession?.playerId===id,p.id);await page.evaluate(()=>estateConsole.refresh(true));await page.locator('[data-view="view-security"]').click();await page.waitForFunction(()=>document.querySelectorAll('.estate-security-card').length===8);return page;};
+  const a=await login(thief),b=await login(owner);assert.equal(await a.locator('.estate-security-card').count(),8);assert.equal(await a.locator('.estate-security-grid').evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length),4);report.sourceEightTiersFourColumns=true;
+  await a.locator('#estate-security-radar').click();await a.waitForFunction(()=>document.querySelectorAll('.estate-security-target').length===1);assert.match(await a.locator('.estate-security-target').innerText(),/安保测试园主/);
+  await a.locator('.estate-security-target').getByRole('button',{name:'偷菜',exact:true}).click();await a.waitForFunction(()=>playerProfile?.estate?.warehouse?.['优质小麦']===1);assert.equal(estateProfiles.get(owner.id).estate.farm.plots[0].stolen,1);assert.equal(estateProfiles.get(thief.id).estate.warehouse['优质小麦'],1);report.theftReceipt=await a.locator('#estate-security-receipt').innerText();report.realTwoAccountTheft=true;
+  await a.locator('#estate-security-radar').click();await a.waitForFunction(()=>document.querySelectorAll('.estate-security-target').length===1);assert.equal(await a.locator('.estate-security-target').getByRole('button',{name:'偷菜',exact:true}).isDisabled(),true);report.repeatTheftDisabled=true;
+  const balance=estateProfiles.get(owner.id).coins,cost=await b.evaluate(()=>estateConsole.getState().security.tiers[7].hireCost);await b.locator('[data-tier="8"]').getByRole('button').click();await b.waitForFunction(()=>estateConsole.getState().security.level===8);assert.equal(estateProfiles.get(owner.id).coins,balance-cost);assert.equal(estateProfiles.get(owner.id).estate.security.charges,10);report.originalContractCharge=true;
+  await b.locator('.estate-security-custom summary').click();await b.locator('#estate-security-text').fill('星际守园机甲');await b.locator('#estate-security-save').click();await b.waitForFunction(()=>estateConsole.getState().security.currentName==='Lv.8 星际守园机甲');report.customGuardSaved=true;
+  await a.locator('#estate-security-radar').click();await a.waitForFunction(()=>document.querySelector('.estate-security-target')?.textContent.includes('星际守园机甲'));assert.match(await a.locator('.estate-security-target').innerText(),/10次/);report.otherAccountSeesContract=true;
+  const unauthorized=await a.evaluate(async id=>{const r=await fetch('/api/profile?userId='+encodeURIComponent(id),{headers:{'x-session-token':currentSession.token}});return r.status;},owner.id);assert.equal(unauthorized,403);report.privateProfileIsolated=true;
+  await b.waitForFunction(()=>!document.querySelector('.toast'));await b.screenshot({path:path.join(output,'security-desktop.png')});
+  for(const width of [980,390]){await b.setViewportSize({width,height:844});await b.evaluate(()=>document.getElementById('view-security').scrollTop=0);assert.equal(await b.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.equal(await b.locator('.estate-security-grid').evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length),width===390?1:2);await b.screenshot({path:path.join(output,`security-${width}.png`)});}report.responsiveSourceCards=true;
+  assert.deepEqual(errors,[]);report.pageErrors=errors;fs.writeFileSync(path.join(output,'security-browser-report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
+ }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
+}main().catch(e=>{console.error(e);process.exitCode=1;});

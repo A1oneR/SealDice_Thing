@@ -1,0 +1,16 @@
+(function(){
+  const ext=seal.ext.find('骰娘好感度（小游戏合集）'),bridge=globalThis.SealAffectionBridge;
+  if(!ext){console.log('[AffStoragePolicy] '+JSON.stringify({found:false}));return;}
+  const raw=ext.storageGet('aff.estate.economy.pending.v1')||'[]';let entries=null,parseError=false;
+  try{entries=JSON.parse(raw);}catch(_){parseError=true;}
+  console.log('[AffStoragePolicy] '+JSON.stringify({found:true,version:ext.version,
+    storageWritePolicy:bridge&&bridge.storageWritePolicy||null,
+    profileStorageFormat:bridge&&bridge.profileStorageFormat||null,
+    profileStorageWriter:bridge&&bridge.profileStorageWriter||null,
+    warehouseBatchPolicy:bridge&&bridge.warehouseBatchPolicy||null,
+    remoteAuthority:ext.storageGet('aff.estate.remoteAuthority.v1')==='1',
+    pendingCount:Array.isArray(entries)?entries.length:null,
+    leanPending:Array.isArray(entries)?entries.filter(row=>row&&row.protocol==='lean-v1').length:null,
+    legacyPending:Array.isArray(entries)?entries.filter(row=>row&&row.protocol!=='lean-v1').length:null,
+    pendingCodeUnits:raw.length,parseError}));
+})();

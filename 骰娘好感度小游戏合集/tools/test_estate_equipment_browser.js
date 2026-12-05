@@ -1,0 +1,51 @@
+'use strict';
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),assert=require('node:assert/strict');
+process.env.AFF_ESTATE_DATA_DIR=fs.mkdtempSync(path.join(os.tmpdir(),'estate-equipment-browser-'));
+const {chromium}=require('C:/Users/11209/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/playwright');
+const {server,estateProfiles}=require('../renderer/server');
+const {createRulesRuntime}=require('../renderer/source_rules_runtime');
+const output=path.join(__dirname,'../tmp/设备租赁前端-20261010');fs.mkdirSync(output,{recursive:true});
+async function main(){
+  let browser;const errors=[],report={};await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  try{
+    const base='http://127.0.0.1:'+server.address().port,r=createRulesRuntime(),now=Date.now();
+    const p=r.seedProfile({id:'equipment-browser',name:'设备测试员'},{coins:500000,syncVersion:1});
+    await r.estateCommand('farm',p,['播种','1','wheat']);await r.estateCommand('ranch',p,['养殖','1','chicken']);
+    await r.estateCommand('market',p,['买入','wheat','2']);
+    await fetch(base+'/api/estate/ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({playerId:p.id,playerName:p.name,code:'654321',profile:p})});
+    browser=await chromium.launch({channel:'msedge',headless:true});const page=await browser.newPage({viewport:{width:1440,height:1080}});page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(base+'/estate/');await page.locator('#login-name').fill(p.name);await page.locator('#login-code').fill('654321');await page.locator('#btn-login-submit').click();await page.waitForFunction(()=>currentSession?.playerId==='equipment-browser');await page.evaluate(()=>estateConsole.refresh(true));
+    await page.locator('[data-view="view-equipment"]').click();await page.waitForFunction(()=>estateConsole.getState()?.catalogue.equipment.length===18);await page.waitForFunction(()=>!document.querySelector('.toast'));
+    assert.equal(await page.locator('.estate-rental-card').count(),6);assert.equal(await page.locator('.estate-equipment-grid').evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length),3);
+    await page.screenshot({path:path.join(output,'equipment-desktop.png')});report.sourceSixCardsThreeColumns=true;
+    await page.locator('#estate-equipment-pager').getByRole('button',{name:'下一页'}).click();await page.evaluate(()=>estateConsole.refresh(true));assert.match(await page.locator('#estate-equipment-pager').innerText(),/第 2 \/ 3 页/);report.pageRetainedAfterRefresh=true;
+    await page.locator('#estate-equipment-category').selectOption('情报');assert.equal(await page.locator('.estate-rental-card').count(),2);assert.equal(await page.locator('[data-device="radar"]').getByRole('button',{name:'全域财富雷达'}).isDisabled(),true);assert.equal(await page.locator('[data-device="radar"]').getByRole('button').count(),2);report.categoryAndNativeRadarAvailable=true;
+    await page.locator('#estate-equipment-category').selectOption('');
+    const selectDevice=async id=>{const number=await page.evaluate(id=>estateConsole.getState().catalogue.equipment.find(d=>d.id===id).number,id);await page.locator('#estate-equipment-search').fill(String(number));return page.locator('[data-device="'+id+'"]');};
+    const getProfile=()=>estateProfiles.get(p.id);
+    let card=await selectDevice('fridge'),cost=await page.evaluate(()=>estateConsole.getState().catalogue.equipment.find(d=>d.id==='fridge').cost),balance=getProfile().coins;
+    await card.locator('input').fill('2');await card.locator('[data-equipment-rent]').click();await page.waitForFunction(()=>estateConsole.getState().equipment.spent>0);await card.locator('[data-equipment-rent]').waitFor();await page.waitForFunction(()=>!document.querySelector('[data-equipment-rent]').disabled);
+    assert.equal(getProfile().coins,balance-cost*2);assert.equal(await card.locator('input').inputValue(),'2');const first=getProfile().estate.rental.buffs.fridge;
+    await card.locator('[data-equipment-rent]').click();await page.waitForFunction(first=>estateConsole.getState().catalogue.equipment.find(d=>d.id==='fridge').expiresAt>first,first);
+    assert.equal(getProfile().estate.rental.buffs.fridge,first+48*3600000);assert.match(await card.innerText(),/生效中.*剩余/);report.realBatchRentAndDurationExtension=true;
+    const waitReady=()=>page.waitForFunction(()=>!document.querySelector('[data-equipment-rent]')?.disabled);
+    await waitReady();card=await selectDevice('fertilizer');await card.locator('input').fill('2');await card.locator('[data-equipment-rent]').click();await page.waitForFunction(()=>estateConsole.getState().catalogue.equipment.find(d=>d.id==='fertilizer').stock===2);await waitReady();
+    const mature=getProfile().estate.farm.plots[0].matureTime;await card.locator('[data-equipment-use]').click();await page.waitForFunction(()=>estateConsole.getState().catalogue.equipment.find(d=>d.id==='fertilizer').stock===1);await waitReady();assert.ok(getProfile().estate.farm.plots[0].matureTime<mature);
+    const after=getProfile().estate.farm.plots[0].matureTime;await card.locator('[data-equipment-use]').click();await page.waitForFunction(()=>document.querySelector('#estate-equipment-receipt').textContent.includes('本次不消耗设备'));await waitReady();assert.equal(getProfile().estate.farm.plots[0].matureTime,after);assert.equal(getProfile().estate.rental.inventory.fertilizer,1);report.targetUseAndFailedUseNoConsumption=true;
+    card=await selectDevice('feed');await card.locator('[data-equipment-rent]').click();await page.waitForFunction(()=>estateConsole.getState().catalogue.equipment.find(d=>d.id==='feed').stock===1);await waitReady();const ranchEnd=getProfile().estate.ranch.pens[0].matureTime;
+    await card.locator('[data-equipment-use]').click();await page.waitForFunction(()=>estateConsole.getState().catalogue.equipment.find(d=>d.id==='feed').stock===0);await waitReady();assert.ok(getProfile().estate.ranch.pens[0].matureTime<ranchEnd);report.ranchTargetUse=true;
+    card=await selectDevice('twins');await card.locator('[data-equipment-rent]').click();await page.waitForFunction(()=>estateConsole.getState().catalogue.equipment.find(d=>d.id==='twins').stock===1);await waitReady();
+    const held=getProfile().estate.warehouse['优质小麦'];await card.locator('[data-equipment-use]').click();await page.evaluate(()=>estateConsole.refresh(true));assert.equal(getProfile().estate.warehouse['优质小麦'],held);assert.match(await card.locator('.estate-twins-confirm').innerText(),/全部.*各来源/);await card.getByRole('button',{name:'取消',exact:true}).click();assert.equal(getProfile().estate.rental.inventory.twins,1);
+    await card.locator('[data-equipment-use]').click();await card.locator('[data-equipment-confirm]').click();await page.waitForFunction(()=>estateConsole.getState().catalogue.equipment.find(d=>d.id==='twins').stock===0);await waitReady();assert.ok([0,held*2].includes(getProfile().estate.warehouse['优质小麦']||0));report.twinsExplicitConfirmation=true;
+    card=await selectDevice('oracle');balance=getProfile().coins;await card.locator('[data-equipment-rent]').click();await page.waitForFunction(()=>document.querySelector('#estate-equipment-report').textContent.includes('行情情报'));await waitReady();const text=await page.locator('#estate-equipment-report').innerText(),paid=getProfile().coins;assert.ok(paid<balance);
+    await card.getByRole('button',{name:'查看本期情报'}).click();await waitReady();assert.equal(getProfile().coins,paid);assert.equal(await page.locator('#estate-equipment-report').innerText(),text);await page.evaluate(()=>estateConsole.refresh(true));assert.equal(await page.locator('#estate-equipment-report').innerText(),text);assert.doesNotMatch(text,/newsKind|oracleDossiers|rentalForecast/);report.forecastRepeatNoChargeAndRetained=true;
+    await page.locator('#estate-equipment-search').fill('');await page.locator('#estate-equipment-inventory').click();assert.equal(await page.locator('#estate-equipment-inventory').getAttribute('aria-selected'),'true');assert.ok(await page.locator('.estate-rental-card').count()>0);await page.locator('#estate-equipment-guide').click();await page.waitForFunction(()=>document.querySelector('#estate-equipment-report').textContent.includes('设备使用指南'));report.inventoryAndGuide=true;
+    await page.waitForFunction(()=>!document.querySelector('.toast'));await page.screenshot({path:path.join(output,'equipment-inventory-desktop.png')});
+    await page.locator('#estate-equipment-shop').click();await page.locator('#estate-equipment-report').getByRole('button',{name:'收起报告'}).click();
+    for(const width of [980,390]){await page.setViewportSize({width,height:844});await page.evaluate(()=>document.getElementById('view-equipment').scrollTop=0);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.screenshot({path:path.join(output,'equipment-'+width+'.png')});}report.tabletAndMobileNoOverflow=true;
+    await page.locator('.estate-rental-card').first().scrollIntoViewIfNeeded();await page.screenshot({path:path.join(output,'equipment-cards-mobile.png')});
+    card=await selectDevice('nutrient');await page.route('**/api/estate/command',route=>route.fulfill({status:503,contentType:'application/json',body:'{"ok":false,"error":"测试连接失败"}'}));await card.locator('[data-equipment-rent]').click();await page.waitForFunction(()=>document.querySelector('#estate-equipment-receipt').textContent.includes('测试连接失败'));await waitReady();assert.equal(await page.locator('#estate-equipment-category').isEnabled(),true);assert.equal(await page.locator('#estate-equipment-search').isEnabled(),true);assert.equal(await card.locator('input').isEnabled(),true);report.failureRestoresControls=true;
+    await page.unroute('**/api/estate/command');assert.deepEqual(errors,[]);report.pageErrors=errors;fs.writeFileSync(path.join(output,'browser-report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
+  }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});

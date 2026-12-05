@@ -1,0 +1,15 @@
+# FRP Server Configuration for Hong Kong Ubuntu 24.04 Dedicated Server
+
+bindPort = 7000
+auth.method = "token"
+auth.token = "AirSomethingSpecial2026"
+
+# Transport tuning
+transport.tcpMux = true
+transport.heartbeatTimeout = 90
+
+# Optional FRP Dashboard (Management UI)
+webServer.addr = "127.0.0.1"
+webServer.port = 7500
+webServer.user = "admin"
+webServer.password = "REPLACE_WITH_DASHBOARD_PASSWORD_2026"

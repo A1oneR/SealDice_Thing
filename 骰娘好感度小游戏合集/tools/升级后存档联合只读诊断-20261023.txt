@@ -1,0 +1,61 @@
+// One execution: loaded writer plus anonymous current-profile sizes. No saves or network.
+(function(){
+  const ext=seal.ext.find('骰娘好感度（小游戏合集）'),bridge=globalThis.SealAffectionBridge;
+  if(!ext){console.log('[AffStoragePolicy] '+JSON.stringify({found:false}));return;}
+  const raw=ext.storageGet('aff.estate.economy.pending.v1')||'[]';let entries=null,parseError=false;
+  try{entries=JSON.parse(raw);}catch(_){parseError=true;}
+  console.log('[AffStoragePolicy] '+JSON.stringify({found:true,version:ext.version,
+    storageWritePolicy:bridge&&bridge.storageWritePolicy||null,
+    profileStorageFormat:bridge&&bridge.profileStorageFormat||null,
+    profileStorageWriter:bridge&&bridge.profileStorageWriter||null,
+    remoteAuthority:ext.storageGet('aff.estate.remoteAuthority.v1')==='1',
+    pendingCount:Array.isArray(entries)?entries.length:null,
+    leanPending:Array.isArray(entries)?entries.filter(row=>row&&row.protocol==='lean-v1').length:null,
+    legacyPending:Array.isArray(entries)?entries.filter(row=>row&&row.protocol!=='lean-v1').length:null,
+    pendingCodeUnits:raw.length,parseError}));
+})();
+
+(function(){
+  const ext=seal.ext.find('骰娘好感度（小游戏合集）');
+  if(!ext){console.log('[AffProfileSize] '+JSON.stringify({found:false}));return;}
+  function bytes(value){const text=typeof value==='string'?value:JSON.stringify(value);if(typeof text!=='string')return 0;let count=0;for(let i=0;i<text.length;i++){const n=text.charCodeAt(i);if(n<128)count++;else if(n<2048)count+=2;else if(n>=0xD800&&n<=0xDBFF&&i+1<text.length&&text.charCodeAt(i+1)>=0xDC00&&text.charCodeAt(i+1)<=0xDFFF){count+=4;i++;}else count+=3;}return count;}
+  let parseErrors=0;
+  function read(key,fallback){const raw=ext.storageGet(key);if(!raw)return fallback;try{return JSON.parse(raw);}catch(_){parseErrors++;return fallback;}}
+  const reg=read('aff.registry.v1',{}),ids=Array.isArray(reg.ids)?reg.ids:[];
+  const games=['poker','blackjack','dmd','scratch','farkle','love','tomb','bounty','fishing','fishingCard','auction','work','expertSudoku','demon','landlord','alchemy','fourKnife','cthulhudle'];
+  const roots=['estate','estateHoldings','stats','loan','exchange','bounty','demon','lottery','logaiGenerationTransactions','logaiPromptTransactions','externalRewardTransactions','accountIdentityHistory','estateWebLegacy','webLeisureRooms'];
+  const industryFields=['machines','veins','veinOverrides','blueprints','unlockedMap','storage','stats'];
+  const estateFields=['farm','ranch','estate','warehouse','warehouseStoredTime','industry','rentals','security'];
+  const statsFields=['fishDex','biggestFish','smallestFish','auctionDex','auctionVenueStats','auctionTopItem','bestPokerHand'];
+  const defaults={dir:'>',recipe:'',size:'1x1',isPart:false,w:1,h:1,accumSec:0,level:1,totalCost:0,burnRemainSec:0,filter:'',filterMode:'filter',filterTarget:'side',sideDir:'',horizDir:'>',vertDir:'v',outPortIdx:0,buffer:{},outBuffer:{},horizBuffer:{},vertBuffer:{},portFilters:{}};
+  function zero(value){return value===0||value===false||value===''||value===null||value&&typeof value==='object'&&Object.keys(value).length===0;}
+  function equal(a,b){if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;const ka=Object.keys(a),kb=Object.keys(b);return ka.length===kb.length&&ka.every(k=>Object.prototype.hasOwnProperty.call(b,k)&&equal(a[k],b[k]));}
+  function breakdown(value,names){const out={};for(const key of names)if(value&&value[key]!==undefined)out[key]=bytes(value[key]);out.otherFieldCount=value&&typeof value==='object'?Object.keys(value).filter(k=>!names.includes(k)).length:0;out.otherValueBytes=value&&typeof value==='object'?Object.keys(value).filter(k=>!names.includes(k)).reduce((sum,k)=>sum+bytes(value[k]),0):0;return out;}
+  const rows=[],totals={profiles:0,bytes:0,statsBytes:0,industryBytes:0,displayCacheBytes:0,rawMachineDefaultFields:0};
+  for(const id of ids.slice(0,500)){
+    if(typeof id!=='string')continue;
+    const raw=ext.storageGet('aff.profile.v1:'+encodeURIComponent(id));if(!raw)continue;
+    let p;try{p=JSON.parse(raw);}catch(_){parseErrors++;continue;}if(!p||typeof p!=='object')continue;
+    const row={bytes:bytes(raw),root:breakdown(p,roots),estate:breakdown(p.estate,estateFields),industry:[],stats:[]};
+    for(const estate of [p.estate,...(Array.isArray(p.estateHoldings)?p.estateHoldings.map(x=>x&&x.estate):[])]){
+      const ind=estate&&estate.industry;if(!ind||typeof ind!=='object')continue;
+      let machineCount=0,defaultFields=0,anchorDefaults=0;
+      for(const coord of Object.keys(ind.machines||{})){
+        const m=ind.machines[coord];if(!m||typeof m!=='object')continue;machineCount++;
+        for(const key of Object.keys(defaults))if(Object.prototype.hasOwnProperty.call(m,key)&&equal(m[key],defaults[key]))defaultFields++;
+        if(m.anchor===coord)anchorDefaults++;
+      }
+      row.industry.push({bytes:bytes(ind),fields:breakdown(ind,industryFields),machineCount,rawDefaultFields:defaultFields,rawDefaultAnchors:anchorDefaults});
+      totals.industryBytes+=bytes(ind);totals.displayCacheBytes+=bytes(ind.veins);totals.rawMachineDefaultFields+=defaultFields;
+    }
+    for(const game of games){const st=p.stats&&p.stats[game];if(!st||typeof st!=='object')continue;
+      const keys=Object.keys(st),zeroKeys=keys.filter(k=>zero(st[k]));
+      row.stats.push({game,bytes:bytes(st),fields:breakdown(st,statsFields),fieldCount:keys.length,zeroOrEmptyFields:zeroKeys.length,zeroOrEmptyValueBytes:zeroKeys.reduce((sum,k)=>sum+bytes(st[k]),0)});
+    }
+    row.stats.sort((a,b)=>b.bytes-a.bytes);row.stats=row.stats.slice(0,4);
+    totals.profiles++;totals.bytes+=row.bytes;totals.statsBytes+=bytes(p.stats);rows.push(row);
+  }
+  rows.sort((a,b)=>b.bytes-a.bytes);
+  const bridge=globalThis.SealAffectionBridge;
+  console.log('[AffProfileSize] '+JSON.stringify({found:true,version:ext.version,profileStorageFormat:bridge&&bridge.profileStorageFormat||null,registeredIds:ids.length,scannedIds:Math.min(ids.length,500),truncated:ids.length>500,totals,largest:rows.slice(0,8),parseErrors,note:'Read only. Reads latest registry profiles, not historical writes or unregistered keys. Anonymous rows contain sizes/counts and fixed labels only; no identifiers, names, profile values or keys are output. No save, network request or asset operation.'}));
+})();

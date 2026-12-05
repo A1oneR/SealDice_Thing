@@ -1,0 +1,1792 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>异星工业自动化生产线 · 交互式无限制测试沙盒 (Playground)</title>
+  <style>
+    :root {
+      --bg-dark: #0a0d12;
+      --panel-bg: rgba(16, 21, 28, 0.94);
+      --panel-border: rgba(229, 126, 37, 0.35);
+      --accent-orange: #e57e25;
+      --accent-green: #48bb78;
+      --accent-blue: #4299e1;
+      --accent-purple: #9f7aea;
+      --text-main: #f7fafc;
+      --text-muted: #a0aec0;
+      --grid-line: rgba(255, 255, 255, 0.05);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: var(--bg-dark);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      overflow: hidden;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      height: 56px;
+      background: var(--panel-bg);
+      border-bottom: 1.5px solid var(--panel-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      z-index: 100;
+    }
+    .logo {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      color: var(--accent-orange);
+    }
+    .top-telemetry {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-size: 12.5px;
+    }
+    .badge-stat {
+      background: rgba(0, 0, 0, 0.4);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 6px;
+      padding: 4px 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    button, select {
+      background: rgba(25, 33, 44, 0.9);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 6px;
+      padding: 5px 12px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover {
+      background: var(--accent-orange);
+      border-color: var(--accent-orange);
+      color: #fff;
+    }
+    button.btn-active {
+      background: var(--accent-orange);
+      border-color: #fbd38d;
+      font-weight: 700;
+    }
+    button.btn-green {
+      background: rgba(72, 187, 120, 0.25);
+      border-color: var(--accent-green);
+      color: #68d391;
+    }
+    button.btn-green:hover {
+      background: var(--accent-green);
+      color: #fff;
+    }
+    .main-container {
+      display: flex;
+      flex: 1;
+      height: calc(100vh - 56px);
+      position: relative;
+    }
+    /* Left Toolbar */
+    .left-panel {
+      width: 290px;
+      background: var(--panel-bg);
+      border-right: 1.5px solid var(--panel-border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      z-index: 90;
+      padding: 12px;
+      gap: 12px;
+    }
+    .panel-section-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent-orange);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .tool-tabs {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+    }
+    .tool-tab-btn {
+      padding: 8px 4px;
+      text-align: center;
+      font-size: 11.5px;
+    }
+    .machine-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+    }
+    .machine-card {
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 6px;
+      padding: 8px 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .machine-card:hover {
+      border-color: var(--accent-orange);
+      background: rgba(229, 126, 37, 0.15);
+    }
+    .machine-card.selected {
+      border-color: var(--accent-orange);
+      background: rgba(229, 126, 37, 0.28);
+      box-shadow: 0 0 10px rgba(229, 126, 37, 0.4);
+    }
+    .machine-card .m-icon { font-size: 18px; }
+    .machine-card .m-name { font-size: 11px; font-weight: 600; }
+    .machine-card .m-cost { font-size: 9.5px; color: var(--text-muted); }
+    .dir-selector {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+    .dir-btn {
+      font-size: 14px;
+      font-weight: 700;
+      padding: 6px 0;
+      text-align: center;
+    }
+    .vein-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .vein-btn {
+      padding: 6px 4px;
+      font-size: 10.5px;
+      text-align: center;
+    }
+    /* Canvas Workspace */
+    .canvas-container {
+      flex: 1;
+      position: relative;
+      background: #080b0f;
+      overflow: hidden;
+      cursor: crosshair;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .canvas-hud {
+      position: absolute;
+      bottom: 12px;
+      left: 12px;
+      background: rgba(10, 14, 20, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 11.5px;
+      color: #cbd5e0;
+      pointer-events: none;
+      display: flex;
+      gap: 16px;
+    }
+    /* Right Inspector & Diagnostics */
+    .right-panel {
+      width: 330px;
+      background: var(--panel-bg);
+      border-left: 1.5px solid var(--panel-border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      z-index: 90;
+      padding: 14px;
+      gap: 14px;
+    }
+    .card-box {
+      background: rgba(12, 16, 22, 0.8);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      padding: 12px;
+    }
+    .stat-row {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+    .stat-row:last-child { margin-bottom: 0; }
+    .diag-item {
+      font-size: 11.5px;
+      margin-bottom: 6px;
+      line-height: 1.4;
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .route-chip {
+      background: rgba(72, 187, 120, 0.18);
+      border: 1px solid rgba(72, 187, 120, 0.4);
+      color: #68d391;
+      padding: 3px 6px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      margin-bottom: 4px;
+      display: block;
+      word-break: break-all;
+    }
+    /* Modal */
+    .modal-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.75);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    .modal-box {
+      width: 520px;
+      background: #141b24;
+      border: 1.5px solid var(--accent-orange);
+      border-radius: 10px;
+      padding: 20px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.8);
+    }
+    textarea {
+      width: 100%;
+      height: 180px;
+      background: #090c10;
+      color: #a0aec0;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 6px;
+      padding: 10px;
+      font-family: monospace;
+      font-size: 11px;
+      margin: 10px 0;
+      resize: vertical;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Header Navigation -->
+  <header>
+    <div class="logo">
+      <span>🏭</span> 异星工业测试沙盒 <span style="font-size: 11px; color: var(--accent-green); background: rgba(72,187,120,0.15); border: 1px solid var(--accent-green); padding: 2px 6px; border-radius: 4px;">无限制无限币</span>
+    </div>
+
+    <div class="top-telemetry">
+      <div class="badge-stat">
+        <span>⚡ 电网:</span>
+        <span id="tel-power" style="color: #68d391; font-weight: 700;">发电 0W / 耗电 0W (100%)</span>
+      </div>
+      <div class="badge-stat">
+        <span>📦 运转产出:</span>
+        <span id="tel-produced" style="color: #63b3ed; font-weight: 700;">0 件</span>
+      </div>
+      <div class="badge-stat">
+        <span>🛸 终端直运:</span>
+        <span id="tel-exported" style="color: #f6ad55; font-weight: 700;">0 件</span>
+      </div>
+      <div class="badge-stat">
+        <span>🪙 金币:</span>
+        <span id="tel-coins" style="color: #ecc94b; font-weight: 700;">999,999 币</span>
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <button id="btn-play" class="btn-green" title="运行/暂停仿真">▶️ 运行</button>
+      <button id="btn-step" title="单步步进 1 个周期">⏭️ 单步</button>
+      <select id="sel-speed" title="仿真速率">
+        <option value="1">1x 正常</option>
+        <option value="2">2x 较快</option>
+        <option value="5" selected>5x 高速</option>
+        <option value="10">10x 极速</option>
+      </select>
+      <button id="btn-infinite-coins" title="一键充值 100 万游戏币">💰 +100W</button>
+      <button id="btn-unlock-all" title="一键解锁所有地块">🗺️ 全图解锁</button>
+      <button id="btn-clear" style="color: #fc8181;" title="清空全部建筑与矿脉">🧹 清空</button>
+      <select id="sel-presets" title="载入预设产线">
+        <option value="">📐 载入预设蓝图...</option>
+        <option value="p1">【预设1】铁板冶炼标准线</option>
+        <option value="p2">【预设2】铁齿轮自动化流水线</option>
+        <option value="p3">【预设3】印刷电路板[绿卡]复合线</option>
+        <option value="p4">【预设4】终极科技巨构多级线</option>
+        <option value="p5">【预设5】路由器与筛选器智能分流产线</option>
+      </select>
+      <button id="btn-blueprint-io">📋 蓝图导入/导出</button>
+    </div>
+  </header>
+
+  <div class="main-container">
+    <!-- Left Toolbar -->
+    <div class="left-panel">
+      <div>
+        <div class="panel-section-title">🛠️ 操作模式</div>
+        <div class="tool-tabs">
+          <button class="tool-tab-btn btn-active" data-tool="build">🏗️ 放置建筑</button>
+          <button class="tool-tab-btn" data-tool="vein">💎 创生矿脉</button>
+          <button class="tool-tab-btn" data-tool="demolish">🗑️ 拆除回收</button>
+          <button class="tool-tab-btn" data-tool="inspect">🔍 诊断检查</button>
+        </div>
+      </div>
+
+      <!-- Mode: Build Machine -->
+      <div id="section-build">
+        <div class="panel-section-title">🧭 建筑朝向</div>
+        <div class="dir-selector">
+          <button class="dir-btn" data-dir="^">▲ 上</button>
+          <button class="dir-btn" data-dir="v">▼ 下</button>
+          <button class="dir-btn" data-dir="<">◄ 左</button>
+          <button class="dir-btn btn-active" data-dir=">">► 右</button>
+        </div>
+
+        <div class="panel-section-title" style="margin-top: 10px;">🏭 工业设施 (12种)</div>
+        <div class="machine-grid">
+          <div class="machine-card selected" data-type="miner">
+            <div class="m-icon">⛏️</div>
+            <div class="m-name">采矿机</div>
+            <div class="m-cost">耗电: 20W</div>
+          </div>
+          <div class="machine-card" data-type="conveyor">
+            <div class="m-icon">⏩</div>
+            <div class="m-name">传送带</div>
+            <div class="m-cost">零电耗·高速</div>
+          </div>
+          <div class="machine-card" data-type="filter_conveyor">
+            <div class="m-icon">⎇</div>
+            <div class="m-name">筛选传送带</div>
+            <div class="m-cost">定向物料分流</div>
+          </div>
+          <div class="machine-card" data-type="inverse_filter_conveyor">
+            <div class="m-icon">⧡</div>
+            <div class="m-name">反向筛选带</div>
+            <div class="m-cost">杂质侧向排除</div>
+          </div>
+          <div class="machine-card" data-type="router">
+            <div class="m-icon">🔀</div>
+            <div class="m-name">分流路由器</div>
+            <div class="m-cost">3向轮询分流</div>
+          </div>
+          <div class="machine-card" data-type="crossing">
+            <div class="m-icon">➕</div>
+            <div class="m-name">立体交叉器</div>
+            <div class="m-cost">正交无干扰通道</div>
+          </div>
+          <div class="machine-card" data-type="smelter">
+            <div class="m-icon">🔥</div>
+            <div class="m-name">熔炼炉</div>
+            <div class="m-cost">耗电: 30W</div>
+          </div>
+          <div class="machine-card" data-type="assembler">
+            <div class="m-icon">⚙️</div>
+            <div class="m-name">组装机</div>
+            <div class="m-cost">耗电: 40W</div>
+          </div>
+          <div class="machine-card" data-type="adv_assembler">
+            <div class="m-icon">🏭</div>
+            <div class="m-name">大型组装机</div>
+            <div class="m-cost">2x2 巨构·高产</div>
+          </div>
+          <div class="machine-card" data-type="generator">
+            <div class="m-icon">⚡</div>
+            <div class="m-name">火力发电机</div>
+            <div class="m-cost">发电: 250W</div>
+          </div>
+          <div class="machine-card" data-type="exporter">
+            <div class="m-icon">🛸</div>
+            <div class="m-name">物流终端机</div>
+            <div class="m-cost">2x2 自动外运</div>
+          </div>
+          <div class="machine-card" data-type="warehouse">
+            <div class="m-icon">📦</div>
+            <div class="m-name">调峰仓</div>
+            <div class="m-cost">2x2 5000容量</div>
+          </div>
+        </div>
+
+        <div id="sub-recipe-box" style="margin-top: 10px;">
+          <div class="panel-section-title">📜 生产配方设置</div>
+          <select id="sel-recipe" style="width: 100%;">
+            <optgroup label="🔥 熔炉配方">
+              <option value="iron_plate" selected>铁板 (2铁矿 -> 1铁板)</option>
+              <option value="copper_plate">铜板 (2铜矿 -> 1铜板)</option>
+              <option value="steel_ingot">钢锭 (1煤 + 2铁板 -> 1钢锭)</option>
+              <option value="glass">高纯玻璃 (2石英 -> 1玻璃)</option>
+              <option value="titanium_alloy">钛合金板 (2钛矿 + 1钢锭 -> 1钛板)</option>
+            </optgroup>
+            <optgroup label="⚙️ 组装机配方">
+              <option value="iron_gear">铁齿轮 (2铁板 -> 1齿轮)</option>
+              <option value="copper_wire">铜导线 (1铜板 -> 2导线)</option>
+              <option value="green_circuit">电路板[绿卡] (1铁板 + 3导线 -> 1绿卡)</option>
+              <option value="engine_unit">内燃引擎 (1钢锭 + 2齿轮 -> 1引擎)</option>
+              <option value="battery">化学蓄电池 (1铜板 + 1铁板 + 1塑料 -> 1电池)</option>
+              <option value="red_circuit">处理单元[红卡] (2绿卡 + 2塑料 + 4导线 -> 1红卡)</option>
+              <option value="blue_circuit">处理芯片[蓝卡] (2红卡 + 4绿卡 + 2塑料 -> 1蓝卡)</option>
+              <option value="dyson_sphere_component">戴森球构件 (终极巨构构件)</option>
+            </optgroup>
+          </select>
+        </div>
+
+        <div id="sub-filter-box" style="margin-top: 10px; display: none;">
+          <div class="panel-section-title">🎯 筛选分流物料</div>
+          <select id="sel-filter-item" style="width: 100%; margin-bottom: 6px;">
+            <option value="iron_ore">⛏️ 铁矿石</option>
+            <option value="copper_ore">🪨 铜矿石</option>
+            <option value="coal">⬛ 原煤</option>
+            <option value="iron_plate">🔩 铁板</option>
+            <option value="copper_plate">🪙 铜板</option>
+            <option value="steel_ingot">🧱 钢锭</option>
+            <option value="iron_gear">⚙️ 铁齿轮</option>
+            <option value="copper_wire">🧶 铜导线</option>
+            <option value="green_circuit">🟩 电路板[绿卡]</option>
+            <option value="dyson_sphere_component">🚀 戴森球构件</option>
+          </select>
+          <select id="sel-filter-dest" style="width: 100%; margin-bottom: 6px;">
+            <option value="side" selected>选定物料往【侧向端口】分流 (其余直行)</option>
+            <option value="front">选定物料往【正向端口】直行 (其余侧向)</option>
+          </select>
+          <select id="sel-filter-side" style="width: 100%;">
+            <option value="auto" selected>侧向方位：自动探测连通 / 默认右侧</option>
+            <option value="cw">侧向方位：顺时针方向 (右/下)</option>
+            <option value="ccw">侧向方位：逆时针方向 (左/上)</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Mode: Create Vein -->
+      <div id="section-vein" style="display: none;">
+        <div class="panel-section-title">💎 矿脉创生笔刷</div>
+        <p style="font-size: 11px; color: var(--text-muted); margin-bottom: 8px;">选择原生矿种，在画布上点击任意地块即可瞬间创生深层富矿：</p>
+        <div class="vein-grid">
+          <button class="vein-btn btn-active" data-vein="iron_ore">⛏️ 铁矿石</button>
+          <button class="vein-btn" data-vein="copper_ore">🪨 铜矿石</button>
+          <button class="vein-btn" data-vein="coal">⬛ 原煤</button>
+          <button class="vein-btn" data-vein="crude_oil">🛢️ 原油</button>
+          <button class="vein-btn" data-vein="quartz">💎 石英砂</button>
+          <button class="vein-btn" data-vein="titanium_ore">💠 钛矿石</button>
+          <button class="vein-btn" data-vein="uranium_ore">☢️ 铀矿石</button>
+          <button class="vein-btn" data-vein="none" style="color: #fc8181;">❌ 清除矿脉</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Center Canvas -->
+    <div class="canvas-container" id="canvas-wrap">
+      <canvas id="factoryCanvas"></canvas>
+      <div class="canvas-hud">
+        <span id="hud-coord">坐标: A1</span>
+        <span id="hud-tile-info">地块: 空闲平原</span>
+        <span id="hud-hint">操作: 左键放置 / 右键拆除 / 滚轮缩放 / 拖拽平移</span>
+      </div>
+    </div>
+
+    <!-- Right Inspector & Diagnostics -->
+    <div class="right-panel">
+      <div>
+        <div class="panel-section-title">🔍 选中地块监视器</div>
+        <div class="card-box" id="inspect-box">
+          <div class="stat-row">
+            <span style="color: var(--text-muted);">选中坐标:</span>
+            <span id="ins-coord" style="font-weight: 700; color: #fff;">A1</span>
+          </div>
+          <div class="stat-row">
+            <span style="color: var(--text-muted);">地层矿脉:</span>
+            <span id="ins-vein" style="color: var(--accent-orange);">无</span>
+          </div>
+          <div class="stat-row">
+            <span style="color: var(--text-muted);">安置建筑:</span>
+            <span id="ins-machine" style="color: #63b3ed; font-weight: 600;">无建筑</span>
+          </div>
+          <div class="stat-row">
+            <span style="color: var(--text-muted);">生产配方:</span>
+            <span id="ins-recipe">无</span>
+          </div>
+          <div class="stat-row">
+            <span style="color: var(--text-muted);">输入缓冲 (In):</span>
+            <span id="ins-inbuf" style="color: #68d391;">空</span>
+          </div>
+          <div class="stat-row">
+            <span style="color: var(--text-muted);">输出缓冲 (Out):</span>
+            <span id="ins-outbuf" style="color: #f6ad55;">空</span>
+          </div>
+          <div class="stat-row">
+            <span style="color: var(--text-muted);">运行状态:</span>
+            <span id="ins-status" style="font-weight: 700; color: #a0aec0;">待机</span>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="panel-section-title">📊 工业物料产出与外运清单</div>
+        <div class="card-box" id="produced-box">
+          <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 6px;">实时分类统计各工业品自主生产与终端外运明细：</div>
+          <div id="produced-list" style="display: flex; flex-direction: column; gap: 5px; max-height: 180px; overflow-y: auto;">
+            <span style="color: #718096; font-size: 11px;">尚未产生任何产物。启动仿真以开始统计！</span>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="panel-section-title">🚀 全流程链路流向巡航</div>
+        <div class="card-box" id="routes-box">
+          <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 6px;">自动排查并追踪流水线从源头到终端的完整走向：</div>
+          <div id="routes-list">
+            <span style="color: #718096; font-size: 11px;">未检测到连通链路。放置采矿机、传送带与加工设施开始构建！</span>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="panel-section-title">⚠️ 实时诊断与 Bug 排查</div>
+        <div class="card-box" id="diag-box">
+          <div id="diag-list">
+            <div class="diag-item" style="color: #68d391;">✅ 流水线拓扑健康，未检测到明显管线卡点。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Blueprint Modal -->
+  <div class="modal-overlay" id="blueprint-modal">
+    <div class="modal-box">
+      <h3 style="color: var(--accent-orange); margin-bottom: 8px;">📋 工业蓝图代码 (JSON 格式)</h3>
+      <p style="font-size: 11px; color: var(--text-muted);">与《骰娘好感度小游戏合集》游戏内蓝图完全兼容，可直接复制粘贴导入导出：</p>
+      <textarea id="blueprint-code" placeholder="在此粘贴蓝图 JSON 代码..."></textarea>
+      <div style="display: flex; justify-content: flex-end; gap: 10px;">
+        <button id="btn-modal-import" class="btn-green">导入并部署</button>
+        <button id="btn-modal-copy">复制到剪贴板</button>
+        <button id="btn-modal-close">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // --- 工业核心数据字典 (与游戏脚本 100% 对齐) ---
+    const INDUSTRY_ITEMS = {
+      iron_ore: { name: '铁矿石', icon: '⛏️', color: '#cbd5e0' },
+      copper_ore: { name: '铜矿石', icon: '🪨', color: '#ed8936' },
+      coal: { name: '原煤', icon: '⬛', color: '#4a5568' },
+      crude_oil: { name: '原油', icon: '🛢️', color: '#2d3748' },
+      quartz: { name: '石英砂', icon: '💎', color: '#81e6d9' },
+      titanium_ore: { name: '钛矿石', icon: '💠', color: '#63b3ed' },
+      uranium_ore: { name: '铀矿石', icon: '☢️', color: '#48bb78' },
+      iron_plate: { name: '铁板', icon: '🔩', color: '#718096' },
+      copper_plate: { name: '铜板', icon: '🪙', color: '#f6ad55' },
+      steel_ingot: { name: '钢锭', icon: '🧱', color: '#4a7bb0' },
+      glass: { name: '高纯玻璃', icon: '🧊', color: '#81e6d9' },
+      titanium_alloy: { name: '钛合金板', icon: '🛡️', color: '#63b3ed' },
+      iron_gear: { name: '铁齿轮', icon: '⚙️', color: '#ecc94b' },
+      copper_wire: { name: '铜导线', icon: '🧶', color: '#ed8936' },
+      green_circuit: { name: '电路板[绿卡]', icon: '🟩', color: '#48bb78' },
+      engine_unit: { name: '内燃引擎', icon: '🏎️', color: '#ed8936' },
+      battery: { name: '化学蓄电池', icon: '🔋', color: '#48bb78' },
+      red_circuit: { name: '处理单元[红卡]', icon: '🟥', color: '#f56565' },
+      blue_circuit: { name: '处理芯片[蓝卡]', icon: '🟦', color: '#4299e1' },
+      dyson_sphere_component: { name: '戴森球构件', icon: '🚀', color: '#9f7aea' }
+    };
+
+    const INDUSTRY_RECIPES = {
+      iron_plate: { inputs: { iron_ore: 2 }, output: 'iron_plate', count: 1, duration: 2 },
+      copper_plate: { inputs: { copper_ore: 2 }, output: 'copper_plate', count: 1, duration: 2 },
+      steel_ingot: { inputs: { coal: 1, iron_plate: 2 }, output: 'steel_ingot', count: 1, duration: 4 },
+      glass: { inputs: { quartz: 2 }, output: 'glass', count: 1, duration: 2 },
+      titanium_alloy: { inputs: { titanium_ore: 2, steel_ingot: 1 }, output: 'titanium_alloy', count: 1, duration: 4 },
+      iron_gear: { inputs: { iron_plate: 2 }, output: 'iron_gear', count: 1, duration: 2 },
+      copper_wire: { inputs: { copper_plate: 1 }, output: 'copper_wire', count: 2, duration: 1 },
+      green_circuit: { inputs: { iron_plate: 1, copper_wire: 3 }, output: 'green_circuit', count: 1, duration: 3 },
+      engine_unit: { inputs: { steel_ingot: 1, iron_gear: 2 }, output: 'engine_unit', count: 1, duration: 6 },
+      battery: { inputs: { copper_plate: 1, iron_plate: 1 }, output: 'battery', count: 1, duration: 4 },
+      red_circuit: { inputs: { green_circuit: 2, copper_wire: 4 }, output: 'red_circuit', count: 1, duration: 6 },
+      blue_circuit: { inputs: { red_circuit: 2, green_circuit: 4 }, output: 'blue_circuit', count: 1, duration: 10 },
+      dyson_sphere_component: { inputs: { blue_circuit: 5, titanium_alloy: 8 }, output: 'dyson_sphere_component', count: 1, duration: 20 }
+    };
+
+    // --- 沙盒核心状态机 ---
+    const state = {
+      cols: 16,
+      rows: 12,
+      coins: 999999,
+      totalProduced: 0,
+      totalExported: 0,
+      producedMap: {},
+      exportedMap: {},
+      powerGen: 0,
+      powerCons: 0,
+      tick: 0,
+      isRunning: false,
+      speed: 5,
+      currentTool: 'build', // build, vein, demolish, inspect
+      currentMachine: 'miner',
+      currentDir: '>',
+      currentRecipe: 'iron_plate',
+      currentFilterItem: 'iron_ore',
+      currentFilterDest: 'side',
+      currentFilterSide: 'auto',
+      currentVeinBrush: 'iron_ore',
+      selectedCoord: 'A1',
+      // Grid Maps
+      unlockedMap: {},
+      machines: {},
+      veins: {},
+      // Visuals
+      zoom: 1.0,
+      panX: 40,
+      panY: 40,
+      isDragging: false,
+      dragStartX: 0,
+      dragStartY: 0,
+      hoverCoord: null,
+      routes: []
+    };
+
+    // 初始化解锁地图
+    for (let r = 1; r <= state.rows; r++) {
+      for (let c = 1; c <= state.cols; c++) {
+        state.unlockedMap[`${c},${r}`] = true;
+      }
+    }
+
+    // 辅助工具函数
+    function colToLetters(col) {
+      if (col <= 26) return String.fromCharCode(64 + col);
+      const first = String.fromCharCode(64 + Math.floor((col - 1) / 26));
+      const second = String.fromCharCode(65 + ((col - 1) % 26));
+      return first + second;
+    }
+    function lettersToCol(str) {
+      if (str.length === 1) return str.charCodeAt(0) - 64;
+      return (str.charCodeAt(0) - 64) * 26 + (str.charCodeAt(1) - 64);
+    }
+    function parseCoordKey(key) {
+      const p = key.split(',');
+      return { x: parseInt(p[0], 10), y: parseInt(p[1], 10) };
+    }
+    function coordToLabel(key) {
+      const { x, y } = parseCoordKey(key);
+      return `${colToLetters(x)}${y}`;
+    }
+
+    // --- 仿真步进核心引擎 (Deterministic Simulation Loop) ---
+    function stepSimulation() {
+      state.tick++;
+      let pGen = 0, pCons = 0;
+
+      // 1. 电网状态计算
+      Object.entries(state.machines).forEach(([k, m]) => {
+        if (!m || m.isPart) return;
+        if (m.type === 'generator') {
+          // 如果有机内储备燃料原煤，则发电 250W
+          if (m.fuelRemaining == null) m.fuelRemaining = 300;
+          if (m.fuelRemaining > 0) {
+            pGen += 250;
+            m.fuelRemaining--;
+          } else if (m.buffer && m.buffer.coal > 0) {
+            m.buffer.coal--;
+            m.fuelRemaining = 300;
+            pGen += 250;
+          }
+        } else if (m.type === 'miner') pCons += 20;
+        else if (m.type === 'smelter') pCons += 30;
+        else if (m.type === 'assembler') pCons += 40;
+        else if (m.type === 'adv_assembler') pCons += 75;
+      });
+
+      state.powerGen = pGen;
+      state.powerCons = pCons;
+      const powerSatisfied = (pCons === 0 || pGen >= pCons);
+
+      const dirOffsets = {
+        '>': { dx: 1, dy: 0 },
+        '<': { dx: -1, dy: 0 },
+        'v': { dx: 0, dy: 1 },
+        '^': { dx: 0, dy: -1 }
+      };
+
+      // 2. 采矿机推进
+      Object.entries(state.machines).forEach(([k, m]) => {
+        if (!m || m.isPart || m.type !== 'miner') return;
+        const v = state.veins[k];
+        if (!v) { m.status = '⚠️ 无矿脉'; return; }
+        if (!powerSatisfied && Math.random() > 0.4) { m.status = '⚡ 缺电降速'; return; }
+
+        m.buffer = m.buffer || {};
+        m.outBuffer = m.outBuffer || {};
+
+        // 采矿进度累积
+        m.mineProgress = (m.mineProgress || 0) + 1;
+        if (m.mineProgress >= 2) {
+          m.mineProgress = 0;
+          m.outBuffer[v.type] = (m.outBuffer[v.type] || 0) + 1;
+          state.totalProduced++;
+          state.producedMap[v.type] = (state.producedMap[v.type] || 0) + 1;
+        }
+        m.status = '🟢 采掘中';
+
+        // 尝试推送到正前方
+        const { x, y } = parseCoordKey(k);
+        const d = dirOffsets[m.dir || '>'];
+        const frontKey = `${x + d.dx},${y + d.dy}`;
+        tryPushItem(k, frontKey);
+      });
+
+      // 3. 熔炼炉与组装机生产
+      Object.entries(state.machines).forEach(([k, m]) => {
+        if (!m || m.isPart) return;
+        if (!['smelter', 'assembler', 'adv_assembler'].includes(m.type)) return;
+
+        m.buffer = m.buffer || {};
+        m.outBuffer = m.outBuffer || {};
+        const recipeId = m.recipe || (m.type === 'smelter' ? 'iron_plate' : 'iron_gear');
+        const rDef = INDUSTRY_RECIPES[recipeId];
+
+        if (!rDef) { m.status = '⚠️ 无配方'; return; }
+
+        // 检查原料是否齐备
+        let canCraft = true;
+        Object.entries(rDef.inputs).forEach(([inId, inCnt]) => {
+          if ((m.buffer[inId] || 0) < inCnt) canCraft = false;
+        });
+
+        if (canCraft) {
+          m.craftProgress = (m.craftProgress || 0) + 1;
+          m.status = '🟢 加工生产中';
+          if (m.craftProgress >= rDef.duration) {
+            m.craftProgress = 0;
+            // 扣除原料
+            Object.entries(rDef.inputs).forEach(([inId, inCnt]) => {
+              m.buffer[inId] -= inCnt;
+              if (m.buffer[inId] <= 0) delete m.buffer[inId];
+            });
+            // 产出产物至 outBuffer
+            m.outBuffer[rDef.output] = (m.outBuffer[rDef.output] || 0) + rDef.count;
+            state.totalProduced += rDef.count;
+            state.producedMap[rDef.output] = (state.producedMap[rDef.output] || 0) + rDef.count;
+          }
+        } else {
+          m.status = '🟡 缺料等待中';
+        }
+
+        // 尝试出料推送到前方
+        const { x, y } = parseCoordKey(k);
+        const d = dirOffsets[m.dir || '>'];
+        const frontKey = `${x + d.dx},${y + d.dy}`;
+        tryPushItem(k, frontKey);
+      });
+
+      // 4. 传送带与物流网络传输
+      Object.entries(state.machines).forEach(([k, m]) => {
+        if (!m || m.isPart) return;
+        if (!['conveyor', 'filter_conveyor', 'inverse_filter_conveyor', 'router', 'crossing'].includes(m.type)) return;
+
+        const { x, y } = parseCoordKey(k);
+
+        if (m.type === 'filter_conveyor' || m.type === 'inverse_filter_conveyor') {
+          const isInv = (m.type === 'inverse_filter_conveyor');
+          const filterItem = m.filter || 'iron_ore';
+          const frontDir = m.dir || '>';
+          const perpDirs = (frontDir === '>' || frontDir === '<') ? ['v', '^'] : ['>', '<'];
+
+          let sidePort = m.sideDir;
+          if (!sidePort || !perpDirs.includes(sidePort)) {
+            const d1 = dirOffsets[perpDirs[0]];
+            const d2 = dirOffsets[perpDirs[1]];
+            const m1 = state.machines[`${x + d1.dx},${y + d1.dy}`];
+            const m2 = state.machines[`${x + d2.dx},${y + d2.dy}`];
+            if (m1 && !m2) sidePort = perpDirs[0];
+            else if (m2 && !m1) sidePort = perpDirs[1];
+            else sidePort = perpDirs[0];
+          }
+          m.sideDir = sidePort;
+
+          const dFront = dirOffsets[frontDir];
+          const dSide = dirOffsets[sidePort];
+
+          const frontKey = `${x + dFront.dx},${y + dFront.dy}`;
+          const sideKey = `${x + dSide.dx},${y + dSide.dy}`;
+
+          if (m.buffer && Object.keys(m.buffer).length > 0) {
+            const curItem = Object.keys(m.buffer)[0];
+            const isMatch = (curItem === filterItem);
+            const targetDest = m.filterTarget || (isInv ? 'side' : 'front');
+
+            let effPort = isMatch ? targetDest : (targetDest === 'front' ? 'side' : 'front');
+            if (isInv) {
+              effPort = (effPort === 'front') ? 'side' : 'front';
+            }
+
+            const targetKey = (effPort === 'front') ? frontKey : sideKey;
+            tryPushItem(k, targetKey);
+          }
+        } else if (m.type === 'router') {
+          const allDirs = ['>', 'v', '<', '^'];
+          const validOutputs = allDirs.filter(d => {
+            const od = dirOffsets[d];
+            const tx = x + od.dx, ty = y + od.dy;
+            const tm = state.machines[`${tx},${ty}`];
+            if (!tm) return false;
+            const oppDir = { '^': 'v', 'v': '^', '<': '>', '>': '<' }[d];
+            if (tm.type === 'conveyor' && tm.dir === oppDir) return false;
+            return true;
+          });
+          const outs = validOutputs.length > 0 ? validOutputs : allDirs.filter(d => d !== { '^': 'v', 'v': '^', '<': '>', '>': '<' }[m.dir || '>']);
+          m.routerIdx = m.routerIdx || 0;
+
+          if (m.buffer && Object.keys(m.buffer).length > 0) {
+            for (let attempt = 0; attempt < outs.length; attempt++) {
+              const targetDir = outs[(m.routerIdx + attempt) % outs.length];
+              const rd = dirOffsets[targetDir];
+              if (tryPushItem(k, `${x + rd.dx},${y + rd.dy}`)) {
+                m.routerIdx = (m.routerIdx + attempt + 1) % outs.length;
+                break;
+              }
+            }
+          }
+        } else {
+          // 普通传送带
+          const d = dirOffsets[m.dir || '>'];
+          tryPushItem(k, `${x + d.dx},${y + d.dy}`);
+        }
+      });
+
+      // 5. 物流终端机吸收直运
+      Object.entries(state.machines).forEach(([k, m]) => {
+        if (!m || m.isPart || m.type !== 'exporter') return;
+        m.buffer = m.buffer || {};
+        let totalIn = 0;
+        Object.entries(m.buffer).forEach(([itemId, cnt]) => {
+          totalIn += cnt;
+          state.exportedMap[itemId] = (state.exportedMap[itemId] || 0) + cnt;
+        });
+        if (totalIn > 0) {
+          state.totalExported += totalIn;
+          state.coins += totalIn * 15;
+          m.buffer = {};
+          m.warpRipple = 1.0;
+        }
+      });
+
+      // 重新提取连通管线与诊断
+      state.routes = extractRoutes();
+      updateTelemetryUI();
+      updateInspectorUI();
+      updateDiagnosticsUI();
+    }
+
+    function tryPushItem(srcKey, dstKey) {
+      const srcM = state.machines[srcKey];
+      if (!srcM) return false;
+      const targetM = state.machines[dstKey];
+      if (!targetM) return false;
+
+      const realTargetKey = targetM.isPart && targetM.anchor ? targetM.anchor : dstKey;
+      const destM = state.machines[realTargetKey] || targetM;
+
+      destM.buffer = destM.buffer || {};
+
+      // 提取源机器可推送的物品 (加工机器如熔炉、组装机仅能出料 outBuffer，严禁从原料 input buffer 直通穿透)
+      let itemToPush = null;
+      const isCraftMachine = ['smelter', 'assembler', 'adv_assembler', 'miner', 'generator'].includes(srcM.type);
+
+      if (srcM.outBuffer && Object.keys(srcM.outBuffer).length > 0) {
+        itemToPush = Object.keys(srcM.outBuffer)[0];
+        srcM.outBuffer[itemToPush]--;
+        if (srcM.outBuffer[itemToPush] <= 0) delete srcM.outBuffer[itemToPush];
+      } else if (!isCraftMachine && srcM.buffer && Object.keys(srcM.buffer).length > 0) {
+        itemToPush = Object.keys(srcM.buffer)[0];
+        srcM.buffer[itemToPush]--;
+        if (srcM.buffer[itemToPush] <= 0) delete srcM.buffer[itemToPush];
+      }
+
+      if (itemToPush) {
+        destM.buffer[itemToPush] = (destM.buffer[itemToPush] || 0) + 1;
+        return true;
+      }
+      return false;
+    }
+
+    // --- 拓扑管网抽取算法 (多分支智能追踪) ---
+    function extractRoutes() {
+      const routes = [];
+      const dirOffsets = { '>': { dx: 1, dy: 0 }, '<': { dx: -1, dy: 0 }, 'v': { dx: 0, dy: 1 }, '^': { dx: 0, dy: -1 } };
+
+      function trace(curKey, curItem, visitedKeys, waypoints) {
+        if (!curKey || visitedKeys.has(curKey) || waypoints.length >= 24 || routes.length >= 24) return;
+        const cm = state.machines[curKey];
+        if (!cm) return;
+
+        const newVisited = new Set(visitedKeys);
+        newVisited.add(curKey);
+
+        const { x, y } = parseCoordKey(curKey);
+        let nextItem = curItem;
+
+        if (cm.type === 'smelter') {
+          const r = INDUSTRY_RECIPES[cm.recipe || 'iron_plate'];
+          if (r) nextItem = r.output;
+        } else if (cm.type === 'assembler' || cm.type === 'adv_assembler') {
+          const r = INDUSTRY_RECIPES[cm.recipe || 'iron_gear'];
+          if (r) nextItem = r.output;
+        }
+
+        const newWps = [...waypoints, {
+          coord: curKey,
+          x, y,
+          label: coordToLabel(curKey),
+          machineType: cm.type,
+          item: curItem,
+          nextItem
+        }];
+
+        if (cm.type === 'exporter' || cm.type === 'warehouse') {
+          if (newWps.length >= 2) routes.push({ waypoints: newWps });
+          return;
+        }
+
+        // 分支判定 1: 筛选传送带
+        if (cm.type === 'filter_conveyor' || cm.type === 'inverse_filter_conveyor') {
+          const isInv = (cm.type === 'inverse_filter_conveyor');
+          const frontDir = cm.dir || '>';
+          const perpDirs = (frontDir === '>' || frontDir === '<') ? ['v', '^'] : ['>', '<'];
+          const sidePort = cm.sideDir || perpDirs[0];
+          const dFront = dirOffsets[frontDir];
+          const dSide = dirOffsets[sidePort];
+
+          const frontKey = `${x + dFront.dx},${y + dFront.dy}`;
+          const sideKey = `${x + dSide.dx},${y + dSide.dy}`;
+
+          const fMachine = state.machines[frontKey];
+          const sMachine = state.machines[sideKey];
+
+          let branched = false;
+          if (fMachine) {
+            const realFK = fMachine.isPart && fMachine.anchor ? fMachine.anchor : frontKey;
+            trace(realFK, nextItem, newVisited, newWps);
+            branched = true;
+          }
+          if (sMachine) {
+            const realSK = sMachine.isPart && sMachine.anchor ? sMachine.anchor : sideKey;
+            trace(realSK, nextItem, newVisited, newWps);
+            branched = true;
+          }
+          if (!branched && newWps.length >= 2) {
+            routes.push({ waypoints: newWps });
+          }
+          return;
+        }
+
+        // 分支判定 2: 路由器
+        if (cm.type === 'router') {
+          const allDirs = ['>', 'v', '<', '^'];
+          const validOutputs = allDirs.filter(d => {
+            const od = dirOffsets[d];
+            const tx = x + od.dx, ty = y + od.dy;
+            const tm = state.machines[`${tx},${ty}`];
+            if (!tm) return false;
+            const oppDir = { '^': 'v', 'v': '^', '<': '>', '>': '<' }[d];
+            if (tm.type === 'conveyor' && tm.dir === oppDir) return false;
+            return true;
+          });
+          const outs = validOutputs.length > 0 ? validOutputs : [cm.dir || '>'];
+
+          let branched = false;
+          outs.forEach(od => {
+            const d = dirOffsets[od];
+            const nKey = `${x + d.dx},${y + d.dy}`;
+            const tm = state.machines[nKey];
+            if (tm) {
+              const realNK = tm.isPart && tm.anchor ? tm.anchor : nKey;
+              trace(realNK, nextItem, newVisited, newWps);
+              branched = true;
+            }
+          });
+          if (!branched && newWps.length >= 2) {
+            routes.push({ waypoints: newWps });
+          }
+          return;
+        }
+
+        // 普通设施 / 传送带单线推进
+        const d = dirOffsets[cm.dir || '>'] || dirOffsets['>'];
+        const nextK = `${x + d.dx},${y + d.dy}`;
+        const tm = state.machines[nextK];
+        if (tm) {
+          const realNK = tm.isPart && tm.anchor ? tm.anchor : nextK;
+          trace(realNK, nextItem, newVisited, newWps);
+        } else if (newWps.length >= 2) {
+          routes.push({ waypoints: newWps });
+        }
+      }
+
+      Object.entries(state.machines).forEach(([k, m]) => {
+        if (!m || m.isPart || m.type !== 'miner') return;
+        const curItem = state.veins[k] ? state.veins[k].type : 'iron_ore';
+        trace(k, curItem, new Set(), []);
+      });
+
+      return routes;
+    }
+
+    // --- Canvas 绘制引擎 (60 FPS 高流畅粒子动画) ---
+    const canvas = document.getElementById('factoryCanvas');
+    const ctx = canvas.getContext('2d');
+    let animationFrameId = null;
+
+    function resizeCanvas() {
+      const wrap = document.getElementById('canvas-wrap');
+      canvas.width = wrap.clientWidth * window.devicePixelRatio;
+      canvas.height = wrap.clientHeight * window.devicePixelRatio;
+      ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+    }
+    window.addEventListener('resize', resizeCanvas);
+
+    function renderLoop() {
+      const wrap = document.getElementById('canvas-wrap');
+      const w = wrap.clientWidth;
+      const h = wrap.clientHeight;
+
+      ctx.save();
+      ctx.clearRect(0, 0, w, h);
+
+      // Sci-fi Background Grid
+      ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+      ctx.lineWidth = 1;
+      const tileSize = 52 * state.zoom;
+      const originX = state.panX;
+      const originY = state.panY;
+
+      // Coordinate axes
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.font = '10px monospace';
+      for (let c = 1; c <= state.cols; c++) {
+        ctx.fillText(colToLetters(c), originX + (c - 1) * tileSize + tileSize / 2 - 4, originY - 8);
+      }
+      for (let r = 1; r <= state.rows; r++) {
+        ctx.fillText(r, originX - 20, originY + (r - 1) * tileSize + tileSize / 2 + 3);
+      }
+
+      // 1. Grid Cells & Veins
+      for (let r = 1; r <= state.rows; r++) {
+        for (let c = 1; c <= state.cols; c++) {
+          const x = originX + (c - 1) * tileSize;
+          const y = originY + (r - 1) * tileSize;
+          const key = `${c},${r}`;
+
+          // Cell Box
+          ctx.fillStyle = 'rgba(20, 26, 34, 0.85)';
+          ctx.fillRect(x + 1, y + 1, tileSize - 2, tileSize - 2);
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+          ctx.strokeRect(x + 1, y + 1, tileSize - 2, tileSize - 2);
+
+          // Mineral Vein
+          const vein = state.veins[key];
+          if (vein) {
+            const it = INDUSTRY_ITEMS[vein.type] || { color: '#ecc94b', name: '矿脉' };
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(x + tileSize / 2, y + tileSize / 2, tileSize * 0.32, 0, Math.PI * 2);
+            ctx.fillStyle = it.color + '33';
+            ctx.fill();
+            ctx.strokeStyle = it.color + 'aa';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+            ctx.fillStyle = it.color;
+            ctx.font = `bold ${Math.max(9, Math.floor(tileSize * 0.2))}px sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.fillText(vein.name.slice(0, 2), x + tileSize / 2, y + tileSize - 6);
+            ctx.restore();
+          }
+
+          // Machines
+          const m = state.machines[key];
+          if (m) {
+            if (m.isPart) {
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+              ctx.setLineDash([2, 2]);
+              ctx.strokeRect(x + 2, y + 2, tileSize - 4, tileSize - 4);
+              ctx.setLineDash([]);
+            } else {
+              renderMachineTile(ctx, m, x, y, tileSize);
+            }
+          }
+
+          // Hover highlight
+          if (state.hoverCoord === key) {
+            ctx.strokeStyle = 'rgba(229, 126, 37, 0.8)';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x + 2, y + 2, tileSize - 4, tileSize - 4);
+          }
+          // Selected highlight
+          if (state.selectedCoord === key) {
+            ctx.strokeStyle = '#68d391';
+            ctx.lineWidth = 2.5;
+            ctx.strokeRect(x + 1, y + 1, tileSize - 2, tileSize - 2);
+          }
+        }
+      }
+
+      // 2. Continuous Pipeline Glow & Smooth Traveling Cargo Packets
+      const timeMs = performance.now();
+      const phi = (timeMs % 2000) / 2000;
+
+      state.routes.forEach(route => {
+        const wps = route.waypoints;
+        if (wps.length < 2) return;
+
+        // Glowing pipeline centerline
+        ctx.save();
+        ctx.beginPath();
+        const startX = originX + (wps[0].x - 1) * tileSize + tileSize / 2;
+        const startY = originY + (wps[0].y - 1) * tileSize + tileSize / 2;
+        ctx.moveTo(startX, startY);
+        for (let i = 1; i < wps.length; i++) {
+          const px = originX + (wps[i].x - 1) * tileSize + tileSize / 2;
+          const py = originY + (wps[i].y - 1) * tileSize + tileSize / 2;
+          ctx.lineTo(px, py);
+        }
+        ctx.strokeStyle = 'rgba(72, 187, 120, 0.25)';
+        ctx.lineWidth = 3.5 * state.zoom;
+        ctx.stroke();
+
+        ctx.setLineDash([4, 6]);
+        ctx.lineDashOffset = -phi * 36;
+        ctx.strokeStyle = 'rgba(104, 211, 145, 0.85)';
+        ctx.lineWidth = 1.6 * state.zoom;
+        ctx.stroke();
+        ctx.restore();
+
+        // Traveling Cargo Packets
+        const L = wps.length;
+        const numPackets = Math.max(1, Math.min(3, Math.floor(L / 3)));
+        for (let p = 0; p < numPackets; p++) {
+          const prog = (phi + p / numPackets) % 1.0;
+          const u = prog * (L - 1);
+          const idx = Math.min(L - 2, Math.floor(u));
+          const alpha = u - idx;
+          const curWp = wps[idx];
+          const nextWp = wps[idx + 1];
+
+          const cx = (originX + (curWp.x - 1) * tileSize + tileSize / 2) * (1 - alpha) + (originX + (nextWp.x - 1) * tileSize + tileSize / 2) * alpha;
+          const cy = (originY + (curWp.y - 1) * tileSize + tileSize / 2) * (1 - alpha) + (originY + (nextWp.y - 1) * tileSize + tileSize / 2) * alpha;
+
+          const curItem = alpha < 0.5 ? curWp.item : curWp.nextItem;
+          const it = INDUSTRY_ITEMS[curItem] || { name: '物料', icon: '📦', color: '#ecc94b' };
+
+          ctx.save();
+          // Halo
+          ctx.beginPath();
+          ctx.arc(cx, cy, 7 * state.zoom, 0, Math.PI * 2);
+          ctx.fillStyle = it.color + '55';
+          ctx.fill();
+
+          // Core Sphere
+          ctx.beginPath();
+          ctx.arc(cx, cy, 5 * state.zoom, 0, Math.PI * 2);
+          ctx.fillStyle = it.color;
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+
+          // Render Item Icon Badge above sphere
+          if (state.zoom >= 0.75 && it.icon) {
+            ctx.font = `${Math.max(10, Math.floor(11 * state.zoom))}px "Segoe UI Emoji", sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(it.icon, cx, cy - 9 * state.zoom);
+          }
+
+          // Smooth heating / transformation effects
+          if (curWp.machineType === 'smelter') {
+            const heatFactor = Math.max(0, 1 - alpha * 2.5); // smoothly fades out between 0 and 0.4
+            if (heatFactor > 0) {
+              ctx.beginPath();
+              ctx.arc(cx, cy, (5 + 4 * heatFactor) * state.zoom, 0, Math.PI * 2);
+              ctx.fillStyle = `rgba(237, 137, 54, ${0.75 * heatFactor})`;
+              ctx.fill();
+            }
+          }
+          if (curWp.machineType.includes('assembler')) {
+            const craftFactor = Math.max(0, 1 - alpha * 2.5);
+            if (craftFactor > 0) {
+              ctx.beginPath();
+              ctx.arc(cx, cy, (5 + 4 * craftFactor) * state.zoom, 0, Math.PI * 2);
+              ctx.fillStyle = `rgba(66, 153, 225, ${0.75 * craftFactor})`;
+              ctx.fill();
+            }
+          }
+          ctx.restore();
+        }
+      });
+
+      ctx.restore();
+      animationFrameId = requestAnimationFrame(renderLoop);
+    }
+
+    function renderMachineTile(ctx, m, x, y, size) {
+      const colors = {
+        miner: '#ecc94b', conveyor: '#a0aec0', filter_conveyor: '#ed8936', inverse_filter_conveyor: '#dd6b20',
+        router: '#38b2ac', crossing: '#9f7aea', smelter: '#e53e3e', assembler: '#3182ce',
+        adv_assembler: '#4299e1', generator: '#d69e2e', exporter: '#805ad5', warehouse: '#319795'
+      };
+      const icons = {
+        miner: '⛏️', conveyor: '', filter_conveyor: '⎇', inverse_filter_conveyor: '⧡',
+        router: '🔀', crossing: '➕', smelter: '🔥', assembler: '⚙️',
+        adv_assembler: '🏭', generator: '⚡', exporter: '🛸', warehouse: '📦'
+      };
+
+      const c = colors[m.type] || '#cbd5e0';
+      ctx.fillStyle = c + '26';
+      ctx.fillRect(x + 2, y + 2, size - 4, size - 4);
+      ctx.strokeStyle = c;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x + 2, y + 2, size - 4, size - 4);
+
+      // Icon & Direction Arrow
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `${Math.max(12, Math.floor(size * 0.35))}px sans-serif`;
+      ctx.textAlign = 'center';
+      const dirArrows = { '^': '▲', 'v': '▼', '<': '◄', '>': '►' };
+      const arrow = dirArrows[m.dir || '>'] || '►';
+
+      if (m.type === 'conveyor') {
+        ctx.fillStyle = '#f6e05e';
+        ctx.fillText(arrow, x + size / 2, y + size / 2 + 5);
+      } else if (m.type === 'filter_conveyor' || m.type === 'inverse_filter_conveyor') {
+        const isInv = (m.type === 'inverse_filter_conveyor');
+        ctx.fillStyle = isInv ? '#f56565' : '#ed8936';
+        ctx.fillText(isInv ? '⧡' : '⎇', x + size / 2, y + size / 2 + 3);
+
+        // Forward arrow
+        ctx.fillStyle = '#48bb78';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.fillText(arrow, x + size - 8, y + 10);
+
+        // Side arrow
+        const sideArrow = dirArrows[m.sideDir || 'v'] || '▼';
+        ctx.fillStyle = '#f6ad55';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.fillText(sideArrow, x + 8, y + 10);
+
+        // Filter item icon badge
+        const fItem = INDUSTRY_ITEMS[m.filter];
+        if (fItem && fItem.icon) {
+          ctx.font = '10px "Segoe UI Emoji", sans-serif';
+          ctx.fillText(fItem.icon, x + size / 2, y + size - 4);
+        }
+      } else if (m.type === 'router') {
+        ctx.fillStyle = '#38b2ac';
+        ctx.fillText('🔀', x + size / 2, y + size / 2 + 3);
+        ctx.fillStyle = '#48bb78';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.fillText(arrow, x + size - 8, y + 10);
+      } else {
+        ctx.fillText(icons[m.type] || '⚙️', x + size / 2, y + size / 2 + 2);
+        // Small directional pip
+        ctx.fillStyle = '#48bb78';
+        ctx.font = 'bold 9px sans-serif';
+        ctx.fillText(arrow, x + size - 8, y + 10);
+      }
+
+      // Buffer Counts badge
+      const bCnt = m.buffer ? Object.values(m.buffer).reduce((s, c) => s + c, 0) : 0;
+      const obCnt = m.outBuffer ? Object.values(m.outBuffer).reduce((s, c) => s + c, 0) : 0;
+      if (bCnt > 0) {
+        ctx.fillStyle = '#63b3ed';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText(`▼${bCnt}`, x + 8, y + size - 4);
+      }
+      if (obCnt > 0) {
+        ctx.fillStyle = '#68d391';
+        ctx.font = 'bold 8px monospace';
+        ctx.fillText(`▲${obCnt}`, x + size - 8, y + size - 4);
+      }
+    }
+
+    // --- UI 更新函数 ---
+    function updateTelemetryUI() {
+      document.getElementById('tel-power').textContent = `发电 ${state.powerGen}W / 耗电 ${state.powerCons}W (${state.powerCons === 0 ? 100 : Math.round(Math.min(1, state.powerGen / state.powerCons) * 100)}%)`;
+      document.getElementById('tel-produced').textContent = `${state.totalProduced} 件`;
+      document.getElementById('tel-exported').textContent = `${state.totalExported} 件`;
+      document.getElementById('tel-coins').textContent = `${state.coins.toLocaleString()} 币`;
+
+      // Update produced & exported breakdown list
+      const prodListEl = document.getElementById('produced-list');
+      if (prodListEl) {
+        const itemIds = Object.keys(INDUSTRY_ITEMS).filter(id => (state.producedMap[id] || 0) > 0 || (state.exportedMap[id] || 0) > 0);
+        if (itemIds.length === 0) {
+          prodListEl.innerHTML = '<span style="color: #718096; font-size: 11px;">尚未产生任何产物。启动仿真以开始统计！</span>';
+        } else {
+          prodListEl.innerHTML = itemIds.map(id => {
+            const item = INDUSTRY_ITEMS[id] || { name: id, icon: '📦', color: '#cbd5e0' };
+            const prodCnt = state.producedMap[id] || 0;
+            const expCnt = state.exportedMap[id] || 0;
+            return `
+              <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.04); padding: 4px 8px; border-radius: 4px; border-left: 3px solid ${item.color};">
+                <span style="font-size: 12px; color: #fff;">${item.icon} ${item.name}</span>
+                <div style="font-size: 11px; display: flex; gap: 8px;">
+                  <span style="color: #63b3ed;">产出: <b>${prodCnt}</b></span>
+                  <span style="color: #f6ad55;">外运: <b>${expCnt}</b></span>
+                </div>
+              </div>
+            `;
+          }).join('');
+        }
+      }
+    }
+
+    function updateInspectorUI() {
+      const coord = state.selectedCoord || 'A1';
+      document.getElementById('ins-coord').textContent = coord;
+      const { x, y } = parseCoordKey(coord);
+      const v = state.veins[coord];
+      document.getElementById('ins-vein').textContent = v ? `${v.icon || '💎'} ${v.name}` : '平原空地 (无矿脉)';
+
+      const m = state.machines[coord];
+      if (m) {
+        document.getElementById('ins-machine').textContent = `${m.type} [朝向: ${m.dir || '>'}]`;
+        if (m.type === 'filter_conveyor' || m.type === 'inverse_filter_conveyor') {
+          const isInv = (m.type === 'inverse_filter_conveyor');
+          const fItem = INDUSTRY_ITEMS[m.filter] || { name: m.filter || '未指定', icon: '📦' };
+          const destStr = (m.filterTarget === 'front') ? '正向直行' : '侧面分流';
+          document.getElementById('ins-recipe').textContent = `[${isInv ? '反向' : '正向'}分选] ${fItem.icon} ${fItem.name} ➔ ${destStr} (侧向: ${m.sideDir || '默认'})`;
+        } else if (m.type === 'router') {
+          document.getElementById('ins-recipe').textContent = `[分流路由器] 智能多路轮询均衡分流`;
+        } else {
+          document.getElementById('ins-recipe').textContent = m.recipe || '无';
+        }
+
+        const inStr = m.buffer ? Object.entries(m.buffer).map(([k, c]) => `${k}×${c}`).join(', ') : '';
+        const outStr = m.outBuffer ? Object.entries(m.outBuffer).map(([k, c]) => `${k}×${c}`).join(', ') : '';
+        document.getElementById('ins-inbuf').textContent = inStr || '空';
+        document.getElementById('ins-outbuf').textContent = outStr || '空';
+        document.getElementById('ins-status').textContent = m.status || '正常运转';
+      } else {
+        document.getElementById('ins-machine').textContent = '未安置建筑';
+        document.getElementById('ins-recipe').textContent = '无';
+        document.getElementById('ins-inbuf').textContent = '无';
+        document.getElementById('ins-outbuf').textContent = '无';
+        document.getElementById('ins-status').textContent = '空置中';
+      }
+    }
+
+    function updateDiagnosticsUI() {
+      // Routes List
+      const rContainer = document.getElementById('routes-list');
+      if (state.routes.length === 0) {
+        rContainer.innerHTML = '<span style="color: #718096; font-size: 11px;">未检测到贯通链路。放置采矿机、传送带与加工设施开始构建！</span>';
+      } else {
+        rContainer.innerHTML = state.routes.map((r, i) => {
+          const str = r.waypoints.map(wp => `[${wp.label}]`).join('➔');
+          return `<div class="route-chip"><b>链路 #${i + 1}:</b> ${str}</div>`;
+        }).join('');
+      }
+
+      // Diag Issues
+      const diagList = document.getElementById('diag-list');
+      const issues = [];
+      const dirOffsets = { '>': { dx: 1, dy: 0 }, '<': { dx: -1, dy: 0 }, 'v': { dx: 0, dy: 1 }, '^': { dx: 0, dy: -1 } };
+
+      Object.entries(state.machines).forEach(([k, m]) => {
+        if (!m || m.isPart) return;
+        const { x, y } = parseCoordKey(k);
+        const d = dirOffsets[m.dir || '>'];
+        const targetK = `${x + d.dx},${y + d.dy}`;
+        const targetM = state.machines[targetK];
+
+        // 碰撞检查
+        if (targetM && targetM.dir) {
+          const td = dirOffsets[targetM.dir];
+          if (d.dx === -td.dx && d.dy === -td.dy) {
+            issues.push(`⚠️ ${coordToLabel(k)} 与 ${coordToLabel(targetK)} 传送带相向对冲，可能导致产线对撞卡死！`);
+          }
+        }
+        // 采矿机无矿
+        if (m.type === 'miner' && !state.veins[k]) {
+          issues.push(`⚠️ 采矿机 ${coordToLabel(k)} 下方无任何矿床，无法开采原料！`);
+        }
+      });
+
+      if (issues.length === 0) {
+        diagList.innerHTML = '<div class="diag-item" style="color: #68d391;">✅ 全厂流水线拓扑健康，未检测到对冲碰撞或断头问题。</div>';
+      } else {
+        diagList.innerHTML = issues.map(iss => `<div class="diag-item" style="color: #f6ad55;">${iss}</div>`).join('');
+      }
+    }
+
+    // --- 交互事件处理 ---
+    const canvasWrap = document.getElementById('canvas-wrap');
+
+    function getGridCoordFromMouse(e) {
+      const rect = canvasWrap.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+      const tileSize = 52 * state.zoom;
+      const c = Math.floor((mouseX - state.panX) / tileSize) + 1;
+      const r = Math.floor((mouseY - state.panY) / tileSize) + 1;
+      if (c >= 1 && c <= state.cols && r >= 1 && r <= state.rows) {
+        return { c, r, key: `${c},${r}` };
+      }
+      return null;
+    }
+
+    canvasWrap.addEventListener('mousemove', (e) => {
+      if (state.isDragging) {
+        state.panX += e.clientX - state.dragStartX;
+        state.panY += e.clientY - state.dragStartY;
+        state.dragStartX = e.clientX;
+        state.dragStartY = e.clientY;
+        return;
+      }
+      const hit = getGridCoordFromMouse(e);
+      if (hit) {
+        state.hoverCoord = hit.key;
+        document.getElementById('hud-coord').textContent = `坐标: ${coordToLabel(hit.key)} (${hit.c},${hit.r})`;
+        const m = state.machines[hit.key];
+        const v = state.veins[hit.key];
+        document.getElementById('hud-tile-info').textContent = m ? `设施: ${m.type}` : (v ? `矿产: ${v.name}` : '地块: 空闲平原');
+      } else {
+        state.hoverCoord = null;
+      }
+    });
+
+    canvasWrap.addEventListener('mousedown', (e) => {
+      if (e.button === 1 || e.shiftKey || e.altKey) {
+        state.isDragging = true;
+        state.dragStartX = e.clientX;
+        state.dragStartY = e.clientY;
+        return;
+      }
+      const hit = getGridCoordFromMouse(e);
+      if (!hit) return;
+
+      state.selectedCoord = hit.key;
+      updateInspectorUI();
+
+      // Right Click Demolish
+      if (e.button === 2) {
+        delete state.machines[hit.key];
+        state.routes = extractRoutes();
+        updateDiagnosticsUI();
+        return;
+      }
+
+      // Left Click Tool Action
+      if (state.currentTool === 'build') {
+        const mType = state.currentMachine;
+        const is2x2 = ['adv_assembler', 'exporter', 'warehouse'].includes(mType);
+        if (is2x2) {
+          // Clear 2x2 area
+          for (let dy = 0; dy <= 1; dy++) {
+            for (let dx = 0; dx <= 1; dx++) {
+              state.machines[`${hit.c + dx},${hit.r + dy}`] = { type: mType, isPart: (dx > 0 || dy > 0), anchor: hit.key };
+            }
+          }
+        }
+        const frontDir = state.currentDir;
+        const perpDirs = (frontDir === '>' || frontDir === '<') ? ['v', '^'] : ['>', '<'];
+        let sidePort = perpDirs[0];
+        if (state.currentFilterSide === 'ccw') sidePort = perpDirs[1];
+        else if (state.currentFilterSide === 'cw') sidePort = perpDirs[0];
+        else {
+          const dirOffsets = { '>': { dx: 1, dy: 0 }, '<': { dx: -1, dy: 0 }, 'v': { dx: 0, dy: 1 }, '^': { dx: 0, dy: -1 } };
+          const d1 = dirOffsets[perpDirs[0]];
+          const d2 = dirOffsets[perpDirs[1]];
+          const m1 = state.machines[`${hit.c + d1.dx},${hit.r + d1.dy}`];
+          const m2 = state.machines[`${hit.c + d2.dx},${hit.r + d2.dy}`];
+          if (m1 && !m2) sidePort = perpDirs[0];
+          else if (m2 && !m1) sidePort = perpDirs[1];
+        }
+
+        state.machines[hit.key] = {
+          type: mType,
+          dir: frontDir,
+          recipe: state.currentRecipe,
+          filter: state.currentFilterItem,
+          filterTarget: state.currentFilterDest, // 'side' or 'front'
+          sideDir: sidePort,
+          buffer: {},
+          outBuffer: {}
+        };
+      } else if (state.currentTool === 'vein') {
+        if (state.currentVeinBrush === 'none') {
+          delete state.veins[hit.key];
+        } else {
+          const itemDef = INDUSTRY_ITEMS[state.currentVeinBrush] || { name: '原生矿', icon: '💎' };
+          state.veins[hit.key] = { type: state.currentVeinBrush, name: itemDef.name, icon: itemDef.icon, richness: 80000 };
+        }
+      } else if (state.currentTool === 'demolish') {
+        delete state.machines[hit.key];
+      }
+
+      state.routes = extractRoutes();
+      updateDiagnosticsUI();
+    });
+
+    canvasWrap.addEventListener('contextmenu', e => e.preventDefault());
+    window.addEventListener('mouseup', () => { state.isDragging = false; });
+
+    canvasWrap.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
+      state.zoom = Math.max(0.6, Math.min(2.5, state.zoom * zoomFactor));
+    });
+
+    // --- UI Controls Binding ---
+    document.querySelectorAll('.tool-tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tool-tab-btn').forEach(b => b.classList.remove('btn-active'));
+        btn.classList.add('btn-active');
+        state.currentTool = btn.dataset.tool;
+        document.getElementById('section-build').style.display = state.currentTool === 'build' ? 'block' : 'none';
+        document.getElementById('section-vein').style.display = state.currentTool === 'vein' ? 'block' : 'none';
+      });
+    });
+
+    document.querySelectorAll('.machine-card').forEach(card => {
+      card.addEventListener('click', () => {
+        document.querySelectorAll('.machine-card').forEach(c => c.classList.remove('selected'));
+        card.classList.add('selected');
+        state.currentMachine = card.dataset.type;
+        document.getElementById('sub-recipe-box').style.display = ['smelter', 'assembler', 'adv_assembler'].includes(state.currentMachine) ? 'block' : 'none';
+        document.getElementById('sub-filter-box').style.display = ['filter_conveyor', 'inverse_filter_conveyor'].includes(state.currentMachine) ? 'block' : 'none';
+      });
+    });
+
+    document.querySelectorAll('.dir-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.dir-btn').forEach(b => b.classList.remove('btn-active'));
+        btn.classList.add('btn-active');
+        state.currentDir = btn.dataset.dir;
+      });
+    });
+
+    document.querySelectorAll('.vein-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.vein-btn').forEach(b => b.classList.remove('btn-active'));
+        btn.classList.add('btn-active');
+        state.currentVeinBrush = btn.dataset.vein;
+      });
+    });
+
+    document.getElementById('sel-recipe').addEventListener('change', e => { state.currentRecipe = e.target.value; });
+    document.getElementById('sel-filter-item').addEventListener('change', e => { state.currentFilterItem = e.target.value; });
+    document.getElementById('sel-filter-dest').addEventListener('change', e => { state.currentFilterDest = e.target.value; });
+    const selFilterSideEl = document.getElementById('sel-filter-side');
+    if (selFilterSideEl) selFilterSideEl.addEventListener('change', e => { state.currentFilterSide = e.target.value; });
+
+    // Top Simulation Controls
+    let simIntervalId = null;
+    const playBtn = document.getElementById('btn-play');
+    playBtn.addEventListener('click', () => {
+      state.isRunning = !state.isRunning;
+      if (state.isRunning) {
+        playBtn.textContent = '⏸️ 暂停';
+        playBtn.classList.remove('btn-green');
+        playBtn.classList.add('btn-active');
+        const interval = 1000 / state.speed;
+        simIntervalId = setInterval(stepSimulation, interval);
+      } else {
+        playBtn.textContent = '▶️ 运行';
+        playBtn.classList.remove('btn-active');
+        playBtn.classList.add('btn-green');
+        clearInterval(simIntervalId);
+      }
+    });
+
+    document.getElementById('btn-step').addEventListener('click', () => { stepSimulation(); });
+
+    document.getElementById('sel-speed').addEventListener('change', e => {
+      state.speed = parseInt(e.target.value, 10);
+      if (state.isRunning) {
+        clearInterval(simIntervalId);
+        simIntervalId = setInterval(stepSimulation, 1000 / state.speed);
+      }
+    });
+
+    document.getElementById('btn-infinite-coins').addEventListener('click', () => {
+      state.coins += 1000000;
+      updateTelemetryUI();
+    });
+
+    document.getElementById('btn-unlock-all').addEventListener('click', () => {
+      for (let r = 1; r <= state.rows; r++) {
+        for (let c = 1; c <= state.cols; c++) state.unlockedMap[`${c},${r}`] = true;
+      }
+      alert('✅ 已一键开拓全图所有工业网格！');
+    });
+
+    document.getElementById('btn-clear').addEventListener('click', () => {
+      if (confirm('确认清空全图所有建筑与矿脉？')) {
+        state.machines = {};
+        state.veins = {};
+        state.routes = [];
+        state.totalProduced = 0;
+        state.totalExported = 0;
+        state.producedMap = {};
+        state.exportedMap = {};
+        updateTelemetryUI();
+        updateInspectorUI();
+        updateDiagnosticsUI();
+      }
+    });
+
+    // 预设流水线加载
+    document.getElementById('sel-presets').addEventListener('change', e => {
+      const p = e.target.value;
+      if (!p) return;
+      state.machines = {};
+      state.veins = {};
+
+      if (p === 'p1') {
+        // 铁板标准冶炼线
+        state.veins['2,3'] = { type: 'iron_ore', name: '铁矿石', icon: '⛏️' };
+        state.machines['2,3'] = { type: 'miner', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['3,3'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['4,3'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['5,3'] = { type: 'smelter', dir: '>', recipe: 'iron_plate', buffer: {}, outBuffer: {} };
+        state.machines['6,3'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['7,3'] = { type: 'exporter', dir: '>', buffer: {}, outBuffer: {} };
+        // Power Generator
+        state.veins['2,6'] = { type: 'coal', name: '原煤', icon: '⬛' };
+        state.machines['2,6'] = { type: 'miner', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['3,6'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['4,6'] = { type: 'generator', dir: '>', buffer: { coal: 5 }, outBuffer: {} };
+      } else if (p === 'p2') {
+        // 铁齿轮自动化线
+        state.veins['2,2'] = { type: 'iron_ore', name: '铁矿石', icon: '⛏️' };
+        state.machines['2,2'] = { type: 'miner', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['3,2'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['4,2'] = { type: 'smelter', dir: '>', recipe: 'iron_plate', buffer: {}, outBuffer: {} };
+        state.machines['5,2'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['6,2'] = { type: 'assembler', dir: '>', recipe: 'iron_gear', buffer: {}, outBuffer: {} };
+        state.machines['7,2'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['8,2'] = { type: 'exporter', dir: '>', buffer: {}, outBuffer: {} };
+        // Generator
+        state.machines['2,5'] = { type: 'generator', dir: '>', buffer: { coal: 10 }, outBuffer: {} };
+      } else if (p === 'p3') {
+        // 绿卡复合产线
+        state.veins['2,2'] = { type: 'iron_ore', name: '铁矿石', icon: '⛏️' };
+        state.machines['2,2'] = { type: 'miner', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['3,2'] = { type: 'smelter', dir: '>', recipe: 'iron_plate', buffer: {}, outBuffer: {} };
+        state.machines['4,2'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+
+        state.veins['2,4'] = { type: 'copper_ore', name: '铜矿石', icon: '🪨' };
+        state.machines['2,4'] = { type: 'miner', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['3,4'] = { type: 'smelter', dir: '>', recipe: 'copper_plate', buffer: {}, outBuffer: {} };
+        state.machines['4,4'] = { type: 'assembler', dir: '>', recipe: 'copper_wire', buffer: {}, outBuffer: {} };
+
+        state.machines['5,3'] = { type: 'assembler', dir: '>', recipe: 'green_circuit', buffer: {}, outBuffer: {} };
+        state.machines['4,2'].dir = 'v';
+        state.machines['4,3'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['6,3'] = { type: 'exporter', dir: '>', buffer: {}, outBuffer: {} };
+        // Power Generator
+        state.machines['2,6'] = { type: 'generator', dir: '>', buffer: { coal: 20 }, outBuffer: {} };
+      } else if (p === 'p4') {
+        // 终极科技线
+        state.veins['2,2'] = { type: 'titanium_ore', name: '钛矿石', icon: '💠' };
+        state.machines['2,2'] = { type: 'miner', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['3,2'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['4,2'] = { type: 'smelter', dir: '>', recipe: 'titanium_alloy', buffer: { steel_ingot: 10 }, outBuffer: {} };
+        state.machines['5,2'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['6,2'] = { type: 'exporter', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['2,5'] = { type: 'generator', dir: '>', buffer: { coal: 50 }, outBuffer: {} };
+      } else if (p === 'p5') {
+        // 路由器与筛选器智能分流产线
+        state.veins['2,2'] = { type: 'iron_ore', name: '铁矿石', icon: '⛏️' };
+        state.machines['2,2'] = { type: 'miner', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['3,2'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        // Router at (4,2): splits into (5,2) forward and (4,3) downwards
+        state.machines['4,2'] = { type: 'router', dir: '>', buffer: {}, outBuffer: {} };
+
+        // Branch A: Smelter 1
+        state.machines['5,2'] = { type: 'smelter', dir: '>', recipe: 'iron_plate', buffer: {}, outBuffer: {} };
+        // Filter conveyor: filters iron_plate straight to exporter, others side
+        state.machines['6,2'] = { type: 'filter_conveyor', dir: '>', filter: 'iron_plate', filterTarget: 'front', sideDir: 'v', buffer: {}, outBuffer: {} };
+        state.machines['7,2'] = { type: 'exporter', dir: '>', buffer: {}, outBuffer: {} };
+
+        // Branch B: Smelter 2
+        state.machines['4,3'] = { type: 'conveyor', dir: 'v', buffer: {}, outBuffer: {} };
+        state.machines['4,4'] = { type: 'smelter', dir: '>', recipe: 'iron_plate', buffer: {}, outBuffer: {} };
+        state.machines['5,4'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['6,4'] = { type: 'conveyor', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['7,4'] = { type: 'warehouse', dir: '>', buffer: {}, outBuffer: {} };
+
+        // Power Generator
+        state.veins['2,6'] = { type: 'coal', name: '原煤', icon: '⬛' };
+        state.machines['2,6'] = { type: 'miner', dir: '>', buffer: {}, outBuffer: {} };
+        state.machines['3,6'] = { type: 'generator', dir: '>', buffer: { coal: 30 }, outBuffer: {} };
+      }
+
+      state.routes = extractRoutes();
+      updateTelemetryUI();
+      updateInspectorUI();
+      updateDiagnosticsUI();
+      e.target.value = '';
+    });
+
+    // 蓝图导入导出
+    const modal = document.getElementById('blueprint-modal');
+    const bpText = document.getElementById('blueprint-code');
+    document.getElementById('btn-blueprint-io').addEventListener('click', () => {
+      const data = {
+        name: '沙盒工业蓝图',
+        cols: state.cols,
+        rows: state.rows,
+        machines: state.machines,
+        veins: state.veins
+      };
+      bpText.value = JSON.stringify(data, null, 2);
+      modal.style.display = 'flex';
+    });
+    document.getElementById('btn-modal-close').addEventListener('click', () => { modal.style.display = 'none'; });
+    document.getElementById('btn-modal-copy').addEventListener('click', () => {
+      navigator.clipboard.writeText(bpText.value);
+      alert('✅ 蓝图 JSON 已成功复制到剪贴板！');
+    });
+    document.getElementById('btn-modal-import').addEventListener('click', () => {
+      try {
+        const obj = JSON.parse(bpText.value);
+        if (obj.machines) state.machines = obj.machines;
+        if (obj.veins) state.veins = obj.veins;
+        state.routes = extractRoutes();
+        modal.style.display = 'none';
+        updateTelemetryUI();
+        updateInspectorUI();
+        updateDiagnosticsUI();
+        alert('✅ 蓝图已成功导入并精准部署！');
+      } catch (err) {
+        alert('❌ 蓝图格式错误：' + err.message);
+      }
+    });
+
+    // 初始启动
+    resizeCanvas();
+    renderLoop();
+    updateTelemetryUI();
+    updateInspectorUI();
+    updateDiagnosticsUI();
+  </script>
+</body>
+</html>

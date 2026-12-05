@@ -1,0 +1,76 @@
+// Reviewed repair for these three pairs only. No profile/balance/backend writes.
+// Creates an extension-storage backup, then clears obsolete QQ -> OpenQQ edges.
+(async function () {
+  const ext=seal.ext.find('骰娘好感度（小游戏合集）');
+  const pairs=[]; // Fill with reviewed [canonicalId, oldOfficialId] pairs.
+  const backupKey='aff.identity.cycleRepair.v1:20261013.qq-openqq',marker=id=>'aff.identity.migrated.v1:'+encodeURIComponent(id),profileKey=id=>'aff.profile.v1:'+encodeURIComponent(id);
+  const result={ok:false,changed:[],alreadyCorrect:[],backendAliases:[],backupKey};
+  try {
+    if(!ext)throw Error('Affection extension missing');
+    if(ext.storageGet('aff.identity.pending.v1'))throw Error('Pending migration exists; finish its recovery before repair');
+    const registryRaw=ext.storageGet('aff.registry.v1'),registry=JSON.parse(registryRaw||'{}');
+    const bridge=seal.ext.find('qq-official-name-bridge');
+    function binding(id){const api=globalThis.SealOfficialQQIdentityBridge;return String(api&&typeof api.resolveUserId==='function'?api.resolveUserId(id):bridge?bridge.storageGet('binding:user:'+id)||id:id);}
+    const snapshots=pairs.map(([qq,official])=>{
+      const raw=ext.storageGet(profileKey(qq)),oldRaw=ext.storageGet(profileKey(official)),p=raw&&JSON.parse(raw);
+      if(!p||p.id!==qq||p.registered!==true||oldRaw)throw Error('Local profile ownership changed: '+qq);
+      if(binding(official)!==qq)throw Error('Binding changed: '+qq);
+      if(!Array.isArray(registry.ids)||!registry.ids.includes(qq)||registry.ids.includes(official))throw Error('Registry ownership changed: '+qq);
+      const edge=ext.storageGet(marker(qq)),aliasEdge=ext.storageGet(marker(official));
+      if(edge!==official&&edge!=='')throw Error('Unexpected QQ marker: '+qq);
+      if(aliasEdge!==qq)throw Error('Unexpected OpenQQ marker: '+official);
+      return {qq,official,raw,oldRaw,edge,aliasEdge};
+    });
+    const oldBackup=ext.storageGet(backupKey);
+    if(oldBackup){const saved=JSON.parse(oldBackup);if(saved.schema!==1||JSON.stringify(saved.pairs)!==JSON.stringify(pairs))throw Error('Existing repair backup does not match');}
+    const secret=ext.storageGet('aff.estate.webSecret.v1');
+    if(!secret||typeof fetch!=='function')throw Error('Backend read proof unavailable');
+    const base=String(seal.ext.getStringConfig(ext,'图片服务地址')||'http://127.0.0.1:3891').trim().replace(/\/+$/,'');
+    async function get(route){let timer;try{return await Promise.race([(async()=>{const response=await fetch(base+route,{headers:{'x-estate-plugin-key':secret}});if(!response.ok)throw Error('Backend HTTP '+response.status);return response.json();})(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Backend read exceeded 8 seconds')),8000);})]);}finally{if(timer)clearTimeout(timer);}}
+    const worldResult=await get('/api/estate/world');
+    if(worldResult.ok!==true||!worldResult.world)throw Error('Backend world proof unavailable');
+    const world=worldResult.world,backend={};
+    await Promise.all(pairs.flat().map(async id=>{backend[id]=await get('/api/estate/sync?playerId='+encodeURIComponent(id)+'&version=-1');}));
+    function normalized(value,official,qq,root=false){
+      if(Array.isArray(value))return value.map(row=>normalized(row,official,qq));
+      if(value&&typeof value==='object'){const out={};for(const key of Object.keys(value).sort()){if(root&&['id','updatedAt','syncVersion','_dirty'].includes(key))continue;out[key]=normalized(value[key],official,qq);}return out;}
+      return value===official?qq:value;
+    }
+    function differences(left,right,path,out){
+      if(JSON.stringify(left)===JSON.stringify(right))return;
+      if(left&&right&&typeof left==='object'&&typeof right==='object'&&Array.isArray(left)===Array.isArray(right)){
+        for(const key of Array.from(new Set(Object.keys(left).concat(Object.keys(right)))).sort())differences(left[key],right[key],path?path+'.'+key:key,out);
+      }else if(out.length<64)out.push(path);
+    }
+    for(const {qq,official} of snapshots){
+      const current=backend[qq],old=backend[official];
+      if(current.ok!==true||current.deleted||current.identity||!current.profile||current.profile.id!==qq||current.profile.registered!==true)throw Error('Backend canonical account changed: '+qq);
+      if(world.identities&&world.identities[qq]||world.storage&&world.storage[marker(qq)])throw Error('Backend QQ identity is already migrated: '+qq);
+      if(world.identities&&world.identities[official]&&world.identities[official].targetId!==qq)throw Error('Backend OpenQQ identity changed: '+official);
+      if(world.storage&&world.storage[marker(official)]&&world.storage[marker(official)]!==qq)throw Error('Backend OpenQQ marker changed: '+official);
+      if(old.deleted&&(!old.identity||old.identity.targetId!==qq))throw Error('Backend old identity migrated elsewhere: '+official);
+      if(old.profile){
+        const paths=[];differences(normalized(current.profile,official,qq,true),normalized(old.profile,official,qq,true),'',paths);
+        result.backendAliases.push({qq,official,businessEqual:paths.length===0,differentPaths:paths,action:'preserved; no merge or backend mutation'});
+      }
+    }
+    // Recheck after all awaits. Financial activity during the reads aborts this
+    // run before any write; it is safe to rerun with a fresh snapshot.
+    if(ext.storageGet('aff.identity.pending.v1'))throw Error('Migration started during backend reads');
+    for(const row of snapshots){if(ext.storageGet(profileKey(row.qq))!==row.raw||ext.storageGet(profileKey(row.official))!==row.oldRaw||ext.storageGet(marker(row.qq))!==row.edge||ext.storageGet(marker(row.official))!==row.aliasEdge||binding(row.official)!==row.qq)throw Error('Local state changed during reads: '+row.qq);}
+    if(!oldBackup&&snapshots.some(row=>row.edge)){
+      const saved={schema:1,time:Date.now(),pairs,registryRaw,snapshots,backend,worldRevision:world.revision};
+      const encoded=JSON.stringify(saved);ext.storageSet(backupKey,encoded);
+      if(ext.storageGet(backupKey)!==encoded)throw Error('Backup was not confirmed');
+    }
+    for(const row of snapshots){
+      if(!row.edge){result.alreadyCorrect.push(row.qq);continue;}
+      ext.storageSet(marker(row.qq),'');
+      if(ext.storageGet(marker(row.qq))!=='')throw Error('Marker write not confirmed: '+row.qq);
+      result.changed.push(row.qq);
+    }
+    for(const row of snapshots){if(ext.storageGet(profileKey(row.qq))!==row.raw||ext.storageGet(profileKey(row.official))!==row.oldRaw)throw Error('Profile bytes changed; inspect before proceeding');}
+    result.ok=true;result.profilesUnchanged=true;result.backendUnchanged=true;
+  }catch(error){result.error=String(error);}
+  console.log('[AffCycleRepair]',JSON.stringify(result));
+})();

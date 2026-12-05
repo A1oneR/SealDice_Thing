@@ -7,11 +7,57 @@ const path = require('path');
 let canvasApi;
 try { canvasApi = require('@napi-rs/canvas'); }
 catch (error) { canvasApi = require('canvas'); }
-const { createCanvas, loadImage } = canvasApi;
+const { createCanvas, loadImage, GlobalFonts } = canvasApi;
 const { GifEncoder } = require('./gif-encoder');
+const blackjackEngine = require('./blackjack_engine');
+const fourknifeEngine = require('./fourknife_engine');
+const webGamesRouter = require('./web_games_router');
+
+// Auto-register bundled Modern Unicode Emoji fonts (supports Unicode 13.0~15.0 on Windows Server 2019 / Linux)
+const FONTS_DIR = path.join(__dirname, 'assets', 'fonts');
+let modernEmojiFontActive = false;
+if (GlobalFonts) {
+  try {
+    const customEmojiPath = path.join(FONTS_DIR, 'seguiemj.ttf');
+    if (fs.existsSync(customEmojiPath)) {
+      GlobalFonts.registerFromPath(customEmojiPath, 'ModernSegoeEmoji');
+      try { GlobalFonts.setAlias('Segoe UI Emoji', 'ModernSegoeEmoji'); } catch (_) {}
+      modernEmojiFontActive = true;
+      console.log('[Renderer] Loaded bundled Modern Unicode Emoji font from:', customEmojiPath);
+    }
+    if (fs.existsSync(FONTS_DIR)) {
+      GlobalFonts.loadFontsFromDir(FONTS_DIR);
+    }
+  } catch (err) {
+    console.warn('[Renderer] Bundled fonts auto-registration notice:', err.message);
+  }
+}
+
+// Global safe emoji fallback map for missing glyph defense
+const SAFE_EMOJI_MAP = {
+  '\u{1FAB6}': '🕊️', // 🪶 feather -> dove
+  '\u{1FABF}': '🦢', // 🪿 goose -> swan
+  '\u{1FAA8}': '⛰️', // 🪨 rock -> mountain
+  '\u{1FA99}': '🟡', // 🪙 coin -> gold circle
+  '\u{1FA9E}': '🧊', // 🪞 mirror -> crystal cube
+  '\u{1FAAB}': '🔋', // 🪫 low battery -> battery
+  '\u{1FAF0}': '💖', // 🫰 heart hand -> heart
+  '\u{1FAD0}': '🍇', // 🫐 blueberry -> grapes
+  '\u{1F9A4}': '🦃', // 🦤 dodo -> turkey
+  '\u{1FA90}': '🚀'  // 🪐 ringed planet -> rocket (universal Unicode fallback)
+};
+
+function sanitizeEmojis(text) {
+  if (typeof text !== 'string' || !text) return text;
+  let res = text;
+  for (const [bad, good] of Object.entries(SAFE_EMOJI_MAP)) {
+    if (res.includes(bad)) res = res.replaceAll(bad, good);
+  }
+  return res;
+}
 
 const PORT = Math.max(1, Math.min(65535, Number.parseInt(process.env.AFFECTION_RENDER_PORT || '3891', 10)));
-const HOST = process.env.AFFECTION_RENDER_HOST || '127.0.0.1';
+const HOST = process.env.AFFECTION_RENDER_HOST || '0.0.0.0';
 const RENDER_TTL_MS = Math.max(60_000, Math.min(3_600_000, Number.parseInt(process.env.AFFECTION_IMAGE_TTL_MS || '600000', 10)));
 const MAX_RENDERED_IMAGES = Math.max(10, Math.min(1000, Number.parseInt(process.env.AFFECTION_IMAGE_CACHE_MAX || '200', 10)));
 const ASSET_DIR = path.join(__dirname, 'assets');
@@ -48,20 +94,23 @@ function storeRenderedImage(buffer, mime = 'image/png') {
   return id;
 }
 
+const webRenderDelivery=require('./web_render_delivery').createWebRenderDelivery({renderView,renderSlotGif,normalizeView,createCanvas,loadImage});
+
 function backgroundFor(kind) {
-  if (['poker', 'blackjack', 'dmd', 'love', 'videoPoker', 'demon', 'fourKnife', 'slot', '老虎机'].includes(kind)) return BACKGROUNDS.casino;
+  if (['poker', 'blackjack', 'dmd', 'love', 'videoPoker', 'demon', 'fourKnife', 'slot', '老虎机', 'cthulhudle', '克一把', 'store', '商店', '商城', 'estate', '楼市', 'market', '市场', 'help', '帮助', '菜单', '导航', 'milestones', '里程碑', 'exchange', '证券', '交易', '外汇', '股市'].includes(kind)) return BACKGROUNDS.casino;
   if (kind === 'fishing') return BACKGROUNDS.fishing;
   if (kind === 'fishingCard' || kind === '钓鱼牌') return BACKGROUNDS.fishing;
-  if (kind === 'auction') return BACKGROUNDS.auction;
+  if (kind === 'auction' || kind === 'farm' || kind === '农场' || kind === 'ranch' || kind === '牧场' || kind === 'estateHub' || kind === '庄园' || kind === 'warehouse' || kind === '仓库') return BACKGROUNDS.auction;
   if (kind === 'tomb') return BACKGROUNDS.auctionOpen;
-  if (kind === 'bounty') return BACKGROUNDS.bountyHunt;
+  if (kind === 'bounty' || kind === 'security' || kind === '安保' || kind === 'stealRadar' || kind === '偷菜' || kind === '偷' || kind === '偷牧场' || kind === '偷租') return BACKGROUNDS.bountyHunt;
   if (kind === 'alchemy') return BACKGROUNDS.alchemy;
   return BACKGROUNDS.dice;
 }
 
 function accentFor(kind) {
-  if (['poker', 'blackjack', 'dmd', 'videoPoker', 'fourKnife'].includes(kind)) return '#f3c969';
-  if (kind === 'slot' || kind === '老虎机') return '#2de296';
+  if (kind === 'exchange' || kind === '证券' || kind === '交易' || kind === '外汇' || kind === '股市') return '#38bdf8';
+  if (['poker', 'blackjack', 'dmd', 'videoPoker', 'fourKnife', 'store', '商店', '商城'].includes(kind)) return '#f3c969';
+  if (kind === 'slot' || kind === '老虎机' || kind === 'cthulhudle' || kind === '克一把') return '#2de296';
   if (kind === 'demon') return '#d84f63';
   if (kind === 'love') return '#7edc9d';
   if (kind === 'fishing') return '#82d5d0';
@@ -70,6 +119,16 @@ function accentFor(kind) {
   if (kind === 'tomb') return '#d7a84f';
   if (kind === 'bounty') return '#c89549';
   if (kind === 'alchemy') return '#b895f5';
+  if (kind === 'farm' || kind === '农场') return '#48bb78';
+  if (kind === 'ranch' || kind === '牧场') return '#ed8936';
+  if (kind === 'estate' || kind === '楼市') return '#ecc94b';
+  if (kind === 'estateHub' || kind === '庄园') return '#9f7aea';
+  if (kind === 'market' || kind === '市场') return '#4299e1';
+  if (kind === 'warehouse' || kind === '仓库') return '#38a169';
+  if (kind === 'security' || kind === '安保' || kind === 'stealRadar' || kind === '偷菜' || kind === '偷' || kind === '偷牧场' || kind === '偷租') return '#e53e3e';
+  if (kind === 'industry' || kind === '工业' || kind === '工厂' || kind === 'industryMarket' || kind === 'industryWarehouse') return '#e57e25';
+  if (kind === 'help' || kind === '帮助' || kind === '菜单' || kind === '导航') return '#ecc94b';
+  if (kind === 'milestones' || kind === '里程碑' || kind === '成就') return '#ecc94b';
   return '#ef8d7f';
 }
 
@@ -311,7 +370,7 @@ function normalizeFishingCardTable(table) {
 function normalizeLotteryTicket(ticket) {
   if (!ticket || typeof ticket !== 'object') return null;
   return {
-    id: sanitizeText(ticket.id, 28), issue: sanitizeText(ticket.issue, 16), cost: Math.max(0, Math.floor(safeNumber(ticket.cost))), count: Math.max(1, Math.min(20, Math.floor(safeNumber(ticket.count, 1)))),
+    id: sanitizeText(ticket.id, 28), issue: sanitizeText(ticket.issue, 16), cost: Math.max(0, Math.floor(safeNumber(ticket.cost))), count: Math.max(1, Math.floor(safeNumber(ticket.count, 1))),
     red: (Array.isArray(ticket.red) ? ticket.red : []).slice(0, 5).map((value) => Math.max(1, Math.min(15, Math.floor(safeNumber(value, 1))))),
     blue: Math.max(0, Math.min(4, Math.floor(safeNumber(ticket.blue)))),
     drawRed: (Array.isArray(ticket.drawRed) ? ticket.drawRed : []).slice(0, 5).map((value) => Math.max(1, Math.min(15, Math.floor(safeNumber(value, 1))))),
@@ -364,7 +423,7 @@ function normalizeSlotScene(raw) {
   const isFreeSpin = Boolean(raw.isFreeSpin || rawFs.isFreeSpin);
   return {
     playerName: sanitizeText(raw.playerName, 24) || '调查员',
-    bet: Math.max(0, Math.min(1000, Math.floor(safeNumber(raw.bet, 20)))),
+    bet: Math.max(0, Math.floor(safeNumber(raw.bet, 20))),
     lineBet: Math.max(1, Math.floor(safeNumber(raw.lineBet, 1))),
     totalPayout: Math.max(0, Math.floor(safeNumber(raw.totalPayout, 0))),
     netProfit: Math.floor(safeNumber(raw.netProfit, 0)),
@@ -386,6 +445,229 @@ function normalizeSlotScene(raw) {
       totalWon: Math.max(0, Math.floor(safeNumber(rawFs.totalWon, 0)))
     },
     static: Boolean(raw.static)
+  };
+}
+
+function normalizeCthulhudleScene(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawGuesses = Array.isArray(raw.guesses) ? raw.guesses : [];
+  const guesses = rawGuesses.slice(0, 8).map((g) => {
+    if (!g || typeof g !== 'object') return null;
+    const normCell = (cell) => {
+      const c = cell && typeof cell === 'object' ? cell : { text: String(cell || '') };
+      const match = ['green', 'yellow', 'gray'].includes(c.match) ? c.match : 'gray';
+      const arrow = ['up', 'down', 'none'].includes(c.arrow) ? c.arrow : 'none';
+      return { text: sanitizeText(c.text, 36), match, arrow };
+    };
+    return {
+      name: normCell(g.name),
+      category: normCell(g.category),
+      siz: normCell(g.siz),
+      db: normCell(g.db),
+      sc: normCell(g.sc),
+      mov: normCell(g.mov),
+      isWin: Boolean(g.isWin)
+    };
+  }).filter(Boolean);
+
+  return {
+    mode: raw.mode === 'multi' ? 'multi' : 'single',
+    status: ['playing', 'finished'].includes(raw.status) ? raw.status : 'playing',
+    maxGuesses: Math.max(1, Math.min(20, Math.floor(safeNumber(raw.maxGuesses, 8)))),
+    guesses,
+    isWin: Boolean(raw.isWin),
+    targetName: sanitizeText(raw.targetName, 36),
+    targetCategory: sanitizeText(raw.targetCategory, 36),
+    rewardCoins: Math.floor(safeNumber(raw.rewardCoins, 0)),
+    penaltyCoins: Math.floor(safeNumber(raw.penaltyCoins, 100)),
+    lastAction: sanitizeText(raw.lastAction, 120),
+    notice: sanitizeText(raw.notice, 160),
+    pendingChoices: Array.isArray(raw.pendingChoices)
+      ? raw.pendingChoices.slice(0, 10).map((c) => sanitizeText(c, 36)).filter(Boolean)
+      : [],
+    pendingType: sanitizeText(raw.pendingType, 24)
+  };
+}
+
+function normalizeStoreScene(raw, input) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawUser = raw.user || {};
+  let defaultUserName = '玩家';
+  if (input && input.subtitle) {
+    const p = input.subtitle.split('·')[0];
+    if (p) defaultUserName = p.trim();
+  }
+  const user = {
+    name: sanitizeText(rawUser.name || defaultUserName, 32),
+    coins: Math.max(0, Math.floor(safeNumber(rawUser.coins, 0))),
+    affection: Math.floor(safeNumber(rawUser.affection, 0)),
+    relationName: sanitizeText(rawUser.relationName || '普通', 20),
+    relationColor: sanitizeText(rawUser.relationColor || '#f3c969', 20)
+  };
+
+  const rawModels = Array.isArray(raw.models) ? raw.models : [];
+  const models = rawModels.map((m, idx) => {
+    if (!m || typeof m !== 'object') return null;
+    return {
+      index: Math.max(1, Math.floor(safeNumber(m.index, idx + 1))),
+      code: sanitizeText(m.code, 24),
+      modelName: sanitizeText(m.modelName, 40),
+      price: Math.max(0, Math.floor(safeNumber(m.price, 0))),
+      affection: Math.floor(safeNumber(m.affection, 0)),
+      owned: Math.max(0, Math.floor(safeNumber(m.owned, 0)))
+    };
+  }).filter(Boolean);
+
+  const rawPrompt = raw.promptItem || {};
+  const promptItem = {
+    code: sanitizeText(rawPrompt.code || '提示词', 20),
+    name: sanitizeText(rawPrompt.name || '额外编写配置提示词', 40),
+    price: Math.max(0, Math.floor(safeNumber(rawPrompt.price, 200))),
+    affection: Math.floor(safeNumber(rawPrompt.affection, 10)),
+    owned: Math.max(0, Math.floor(safeNumber(rawPrompt.owned, 0))),
+    desc: sanitizeText(rawPrompt.desc || '突破每日1次自定义提示词创建上限，超出后自动消耗此配额', 120)
+  };
+
+  const rawInstructions = Array.isArray(raw.instructions) ? raw.instructions : [];
+  const instructions = (rawInstructions.length ? rawInstructions : [
+    '• 选购指令: .yan 购买 <代号|提示词> [数量]  (亦支持快捷指令 .购买，如: .yan 购买 deepseek 3)',
+    '• 智能调用: 在 LogAI 战报分析或角色扮演时附带代号即可自动切换 (如: .logai deepseek <链接>)',
+    '• 好感加持: 每次购买大模型或提示词均可实时获得骰娘好感加持，好感越高关系越亲密！'
+  ]).map((s) => sanitizeText(s, 160));
+
+  const rawPage = raw.page || (input && (input.storePage || input.profilePage)) || 1;
+  const rawTotalPages = raw.totalPages || (input && (input.storeTotalPages || input.profileTotalPages)) || 1;
+  const rawTotalModels = raw.totalModels != null ? raw.totalModels : (Array.isArray(raw.allModels) ? raw.allModels.length : models.length);
+
+  return {
+    user,
+    models,
+    allModels: Array.isArray(raw.allModels) ? raw.allModels : models,
+    page: Math.max(1, Math.floor(safeNumber(rawPage, 1))),
+    totalPages: Math.max(1, Math.floor(safeNumber(rawTotalPages, 1))),
+    totalModels: Math.max(0, Math.floor(safeNumber(rawTotalModels, models.length))),
+    promptItem,
+    instructions,
+    categoryTitle: sanitizeText(raw.categoryTitle || 'LogAI 智能模型专区', 40),
+    featuredTitle: sanitizeText(raw.featuredTitle || 'LogAI 功能特权专区', 40)
+  };
+}
+
+function defaultHelpCategories() {
+  return [
+    {
+      icon: '🌾',
+      title: '庄园生态',
+      subtitle: '深度经营 / 种植养殖 / 商业地产',
+      color: '#48bb78',
+      items: [
+        { cmd: '.庄园', desc: '总览大厅，物价指数与突发新闻' },
+        { cmd: '.农场', desc: '开垦播种收获，20种农作物自选' },
+        { cmd: '.牧场', desc: '扩建兽栏育雏，10种禽畜养殖产出' },
+        { cmd: '.楼市', desc: '商业地产建造升级，每日躺平收租' },
+        { cmd: '.偷菜', desc: '踩点潜入好友庄园顺手牵羊' },
+        { cmd: '.市场 / .仓库', desc: '实时物价买卖，背包存货清仓' }
+      ]
+    },
+    {
+      icon: '🃏',
+      title: '经典棋牌',
+      subtitle: '多人对决 / 牌技博弈 / 经典竞技',
+      color: '#ecc94b',
+      items: [
+        { cmd: '.德州', desc: '德州扑克，人机对战/开房/盲注进阶' },
+        { cmd: '.斗地主', desc: '经典斗地主，三人单副/四人双副' },
+        { cmd: '.四只刀', desc: '福建经典四支刀，前墩后墩刁牌博弈' },
+        { cmd: '.21点', desc: '王牌二十一点，生化7王牌对抗' },
+        { cmd: '.钓鱼牌', desc: '福建56张象棋牌，同字吃碰摸胡' }
+      ]
+    },
+    {
+      icon: '🎰',
+      title: '休闲博彩',
+      subtitle: '惊险心跳 / 幸运乐透 / 极限翻盘',
+      color: '#2de296',
+      items: [
+        { cmd: '.恶魔', desc: '恶魔轮盘赌，实弹空包道具对轰对弈' },
+        { cmd: '.双色球', desc: '每日18:00开奖，机选高倍返奖' },
+        { cmd: '.刮刮', desc: '即开型刮刮乐，多档面额趣味彩票' },
+        { cmd: '.视频扑克', desc: '经典电玩扑克，换牌赢取大彩金' },
+        { cmd: '.生死骰 / .借款', desc: '孤注一掷全部身家，破产急速救济' }
+      ]
+    },
+    {
+      icon: '🧩',
+      title: '探险解谜',
+      subtitle: '克苏鲁猜谜 / 智力打工 / 摸金夺宝',
+      color: '#4299e1',
+      items: [
+        { cmd: '.克一把', desc: '克苏鲁Wordle多维推导神话生物' },
+        { cmd: '.打工', desc: '24点/数独/计算器等智力打工' },
+        { cmd: '.钓鱼', desc: '三级水域休闲钓鱼，收集鱼图鉴' },
+        { cmd: '.古墓', desc: '古墓摸金夺宝，耐久决策撤离' },
+        { cmd: '.赏金 / .神抽', desc: '战术网格赏金对决，亡命神抽' }
+      ]
+    },
+    {
+      icon: '💖',
+      title: '互动养成',
+      subtitle: '好感羁绊 / 个人成就 / 全服争霸',
+      color: '#ed64a6',
+      items: [
+        { cmd: '.签到', desc: '每日签到打卡，领取好感与游戏币' },
+        { cmd: '.投喂', desc: '投喂骰娘特色美食，拉升好感羁绊' },
+        { cmd: '.我的', desc: '个人综合档案，好感与全项目战绩' },
+        { cmd: '.商店', desc: '游戏道具/特权礼包/提示词配额' },
+        { cmd: '.排行', desc: '综合/好感/财富/各游戏全服排行榜' }
+      ]
+    },
+    {
+      icon: '🚀',
+      title: '快捷指引',
+      subtitle: '新手入门 / 安全防御 / 交互指令',
+      color: '#9f7aea',
+      items: [
+        { cmd: '.注册 <名字>', desc: '新人首次必填，绑定专属游戏档案' },
+        { cmd: '.改名 <新名>', desc: '随时更改角色昵称（限9字内）' },
+        { cmd: '.安保', desc: '雇佣1-8级庄园警卫防偷并反噬罚金' },
+        { cmd: '.帮助 <游戏名>', desc: '查询指定游戏的详细规则与指令' },
+        { cmd: '官方Bot按钮', desc: '点选底部快捷菜单免打字操作' }
+      ]
+    }
+  ];
+}
+
+function normalizeHelpCategory(rawCat) {
+  if (!rawCat || typeof rawCat !== 'object') return null;
+  const items = (Array.isArray(rawCat.items) ? rawCat.items : []).slice(0, 8).map((it) => {
+    if (typeof it === 'string') {
+      const parts = it.split(/\s*[-—|：:]\s*/);
+      return { cmd: sanitizeText(parts[0] || '', 24), desc: sanitizeText(parts.slice(1).join(' ') || '', 60) };
+    }
+    return {
+      cmd: sanitizeText(it && it.cmd, 24),
+      desc: sanitizeText(it && it.desc, 60),
+      tag: sanitizeText(it && it.tag, 16)
+    };
+  });
+  return {
+    icon: sanitizeText(rawCat.icon, 8) || '🎮',
+    title: sanitizeText(rawCat.title, 24) || '功能分类',
+    subtitle: sanitizeText(rawCat.subtitle, 40) || '',
+    color: sanitizeText(rawCat.color, 16) || '#ecc94b',
+    items
+  };
+}
+
+function normalizeHelpScene(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const categories = (Array.isArray(raw.categories) ? raw.categories : []).map(normalizeHelpCategory).filter(Boolean);
+  return {
+    userName: sanitizeText(raw.userName, 24) || '冒险家',
+    coins: Math.max(0, Math.floor(safeNumber(raw.coins, 0))),
+    affection: Math.floor(safeNumber(raw.affection, 0)),
+    tip: sanitizeText(raw.tip, 180) || '所有游戏均支持「.入口」直接发起，亦可使用「.yan 入口」；查阅详细玩法请输入「.帮助 游戏名」或对应教程！',
+    categories: categories.length > 0 ? categories.slice(0, 6) : defaultHelpCategories()
   };
 }
 
@@ -422,10 +704,39 @@ function normalizeView(input) {
   const rawFourKnife = input && input.fourKnifeTable && typeof input.fourKnifeTable === 'object' ? input.fourKnifeTable : null;
   const rawSlot = input && input.slotScene && typeof input.slotScene === 'object' ? input.slotScene
     : (input && input.slotTable && typeof input.slotTable === 'object' ? input.slotTable : null);
+  const rawCthulhudle = input && input.cthulhudleScene && typeof input.cthulhudleScene === 'object' ? input.cthulhudleScene
+    : (input && (input.kind === 'cthulhudle' || input.kind === '克一把') ? input : null);
+  const rawStore = input && input.storeScene && typeof input.storeScene === 'object' ? input.storeScene
+    : (input && (input.kind === 'store' || input.kind === '商店' || input.kind === '商城') ? input : null);
+  const rawEstateHub = input && input.estateHubScene && typeof input.estateHubScene === 'object' ? input.estateHubScene : null;
+  const rawFarm = input && input.farmScene && typeof input.farmScene === 'object' ? input.farmScene : null;
+  const rawRanch = input && input.ranchScene && typeof input.ranchScene === 'object' ? input.ranchScene : null;
+  const rawEstate = input && input.estateScene && typeof input.estateScene === 'object' ? input.estateScene : null;
+  const rawEstateCollect = input && input.estateCollectScene && typeof input.estateCollectScene === 'object' ? input.estateCollectScene
+    : (input && (input.kind === 'estateCollect' || input.kind === '收租') ? input : null);
+  const rawMarket = input && input.marketScene && typeof input.marketScene === 'object' ? input.marketScene : null;
+  const rawSecurity = input && input.securityScene && typeof input.securityScene === 'object' ? input.securityScene : null;
+  const rawSeedStore = input && input.seedStoreScene && typeof input.seedStoreScene === 'object' ? input.seedStoreScene : null;
+  const rawCubStore = input && input.cubStoreScene && typeof input.cubStoreScene === 'object' ? input.cubStoreScene : null;
+  const rawBuildingStore = input && input.buildingStoreScene && typeof input.buildingStoreScene === 'object' ? input.buildingStoreScene : null;
+  const rawStealRadar = input && input.stealRadarScene && typeof input.stealRadarScene === 'object' ? input.stealRadarScene : null;
+  const rawWarehouse = input && input.warehouseScene && typeof input.warehouseScene === 'object' ? input.warehouseScene : null;
+  const rawIndustry = input && input.industryScene && typeof input.industryScene === 'object' ? input.industryScene : null;
+  const rawIndustryMarket = input && input.industryMarketScene && typeof input.industryMarketScene === 'object' ? input.industryMarketScene : null;
+  const rawIndustryWarehouse = input && input.industryWarehouseScene && typeof input.industryWarehouseScene === 'object' ? input.industryWarehouseScene : null;
+  const rawIndustryPreview = input && input.industryPreviewScene && typeof input.industryPreviewScene === 'object' ? input.industryPreviewScene : null;
+  const rawMilestones = input && input.milestonesScene && typeof input.milestonesScene === 'object' ? input.milestonesScene
+    : (input && (input.kind === 'milestones' || input.kind === '里程碑' || input.kind === '成就') ? input : null);
+  const rawHelp = input && input.helpScene && typeof input.helpScene === 'object' ? input.helpScene
+    : (input && (input.kind === 'help' || input.kind === '帮助' || input.kind === '菜单' || input.kind === '导航') ? input : null);
+  const rawExchange = input && input.exchangeScene && typeof input.exchangeScene === 'object' ? input.exchangeScene
+    : (input && (input.kind === 'exchange' || input.kind === '证券' || input.kind === '交易' || input.kind === '外汇' || input.kind === '股市') ? input : null);
   return {
     kind: sanitizeText(input && input.kind, 32) || 'profile',
     title: sanitizeText(input && input.title, 80) || '骰娘好感度',
     subtitle: sanitizeText(input && input.subtitle, 160),
+    coins: Math.max(0, Math.floor(safeNumber(input && input.coins, 0))),
+    name: sanitizeText(input && input.name, 32),
     profilePage: Math.max(1, Math.floor(safeNumber(input && input.profilePage, 1))),
     profileTotalPages: Math.max(1, Math.floor(safeNumber(input && input.profileTotalPages, 1))),
     profilePageSize: Math.max(1, Math.floor(safeNumber(input && input.profilePageSize, 6))),
@@ -460,7 +771,8 @@ function normalizeView(input) {
       best: safeNumber(module && module.best), profit: safeNumber(module && module.profit),
       affection: safeNumber(module && module.affection), affectionGained: safeNumber(module && module.affectionGained),
       affectionLost: safeNumber(module && module.affectionLost), grandSlams: safeNumber(module && module.grandSlams),
-      bestPokerHand: sanitizeText(module && module.bestPokerHand, 20)
+      bestPokerHand: sanitizeText(module && module.bestPokerHand, 20),
+      hitRate:sanitizeText(module?.hitRate,16),maxOdds:sanitizeText(module?.maxOdds,16)
     })),
     tiles: rawTiles.slice(0, 15).map((tile) => ({
       label: sanitizeText(tile && tile.label, 30), value: sanitizeText(tile && tile.value, 40),
@@ -517,6 +829,32 @@ function normalizeView(input) {
       }))
     } : null,
     slotScene: rawSlot ? normalizeSlotScene(rawSlot) : null,
+    cthulhudleScene: rawCthulhudle ? normalizeCthulhudleScene(rawCthulhudle) : null,
+    storeScene: rawStore ? normalizeStoreScene(rawStore, input) : null,
+    estateHubScene: rawEstateHub,
+    farmScene: rawFarm,
+    ranchScene: rawRanch,
+    estateScene: rawEstate,
+    estateCollectScene: rawEstateCollect,
+    marketScene: rawMarket,
+    securityScene: rawSecurity,
+    rentalScene: input && input.rentalScene && typeof input.rentalScene === 'object' ? input.rentalScene : null,
+    seedStoreScene: rawSeedStore,
+    cubStoreScene: rawCubStore,
+    buildingStoreScene: rawBuildingStore,
+    stealRadarScene: rawStealRadar,
+    warehouseScene: rawWarehouse,
+    industryScene: rawIndustry,
+    industryMarketScene: rawIndustryMarket,
+    industryWarehouseScene: rawIndustryWarehouse,
+    industryPreviewScene: rawIndustryPreview,
+    milestonesScene: rawMilestones,
+    overview: (input && input.overview) || (rawMilestones && rawMilestones.overview) || null,
+    targetQuery: sanitizeText(input && input.targetQuery, 64),
+    targetMilestone: (input && input.targetMilestone && typeof input.targetMilestone === 'object') ? input.targetMilestone : null,
+    marketReceiptScene: input && input.marketReceiptScene && typeof input.marketReceiptScene === 'object' ? input.marketReceiptScene : null,
+    helpScene: rawHelp ? normalizeHelpScene(rawHelp) : null,
+    exchangeScene: rawExchange,
     lotteryScene: rawLottery ? {
       mode: ['menu', 'ticket', 'status', 'result', 'history'].includes(rawLottery.mode) ? rawLottery.mode : 'menu',
       issue: sanitizeText(rawLottery.issue, 16), price: Math.max(0, Math.floor(safeNumber(rawLottery.price))),
@@ -527,6 +865,7 @@ function normalizeView(input) {
       drawnBlue: Math.max(0, Math.min(4, Math.floor(safeNumber(rawLottery.drawnBlue)))),
       redMatches: Math.max(0, Math.min(5, Math.floor(safeNumber(rawLottery.redMatches)))), blueMatch: Boolean(rawLottery.blueMatch),
       tier: sanitizeText(rawLottery.tier, 16), prize: Math.max(0, Math.floor(safeNumber(rawLottery.prize))), totalPrize: Math.max(0, Math.floor(safeNumber(rawLottery.totalPrize))),
+      grandJackpot: Math.max(0, safeNumber(rawLottery.grandJackpot)),
       totalTickets: Math.max(0, Math.floor(safeNumber(rawLottery.totalTickets))),
       totalRows: Math.max(0, Math.floor(safeNumber(rawLottery.totalRows))),
       page: Math.max(1, Math.floor(safeNumber(rawLottery.page, 1))),
@@ -548,8 +887,10 @@ function normalizeView(input) {
       loanRepaid: Math.max(0, Math.floor(safeNumber(rawDeathDice.loanRepaid))), affectionRestored: Math.max(0, Math.floor(safeNumber(rawDeathDice.affectionRestored)))
     } : null,
     loanScene: rawLoan ? {
-      mode: ['status', 'borrowed', 'ineligible', 'repaid'].includes(rawLoan.mode) ? rawLoan.mode : 'status',
-      balance: Math.max(0, Math.floor(safeNumber(rawLoan.balance))), affection: Math.floor(safeNumber(rawLoan.affection)), eligible: Boolean(rawLoan.eligible),
+      mode: ['status', 'borrowed', 'ineligible', 'repaid', 'refused'].includes(rawLoan.mode) ? rawLoan.mode : 'status',
+      balance: Math.max(0, Math.floor(safeNumber(rawLoan.balance))), affection: Math.floor(safeNumber(rawLoan.affection)),
+      eligible: Boolean(rawLoan.eligible), refused: Boolean(rawLoan.refused), canRepay: Boolean(rawLoan.canRepay),
+      inLowestTier: Boolean(rawLoan.inLowestTier), lastChanceUsed: Boolean(rawLoan.lastChanceUsed), isLastChance: Boolean(rawLoan.isLastChance),
       outstanding: Math.max(0, Math.floor(safeNumber(rawLoan.outstanding))), debt: Math.max(0, Math.floor(safeNumber(rawLoan.debt))),
       threshold: Math.max(0, Math.floor(safeNumber(rawLoan.threshold))), nextPenalty: Math.max(0, Math.floor(safeNumber(rawLoan.nextPenalty))),
       borrowed: Math.max(0, Math.floor(safeNumber(rawLoan.borrowed))), affectionDelta: Math.floor(safeNumber(rawLoan.affectionDelta)),
@@ -564,7 +905,7 @@ function normalizeView(input) {
     } : null,
     videoPokerScene: rawVideoPoker ? {
       mode: ['menu', 'deal', 'result', 'gamble', 'revive', 'stats'].includes(rawVideoPoker.mode) ? rawVideoPoker.mode : 'menu',
-      variant: sanitizeText(rawVideoPoker.variant, 24), stake: [10, 30, 50].includes(Math.floor(safeNumber(rawVideoPoker.stake))) ? Math.floor(safeNumber(rawVideoPoker.stake)) : 10,
+      variant: sanitizeText(rawVideoPoker.variant, 24), stake: Math.max(1,Math.floor(safeNumber(rawVideoPoker.stake,10))), customStake: Boolean(rawVideoPoker.customStake),
       phase: sanitizeText(rawVideoPoker.phase, 20),
       paytable: (Array.isArray(rawVideoPoker.paytable) ? rawVideoPoker.paytable : []).slice(0, 10).map((row) => ({
         label: sanitizeText(row && row.label, 24), multiplier: Math.max(0, safeNumber(row && row.multiplier))
@@ -723,7 +1064,7 @@ function normalizeView(input) {
       }))
     } : null,
     dailyScene: rawDaily ? {
-      status: rawDaily.status === 'already' ? 'already' : 'claimed', name: sanitizeText(rawDaily.name, 18) || '玩家',
+      status: ['menu','already'].includes(rawDaily.status) ? rawDaily.status : 'claimed', name: sanitizeText(rawDaily.name, 18) || '玩家',
       date: sanitizeText(rawDaily.date, 16), tier: ['basic', 'better', 'best'].includes(rawDaily.tier) ? rawDaily.tier : 'basic', tierName: sanitizeText(rawDaily.tierName, 16) || '日常待遇', coinsReward: Math.max(0, safeNumber(rawDaily.coinsReward)),
       affectionReward: safeNumber(rawDaily.affectionReward), coins: Math.max(0, safeNumber(rawDaily.coins)),
       affection: safeNumber(rawDaily.affection), relation: sanitizeText(rawDaily.relation, 16),
@@ -732,8 +1073,12 @@ function normalizeView(input) {
     giftScene: rawGift ? {
       mode: ['menu', 'result', 'insufficient'].includes(rawGift.mode) ? rawGift.mode : 'menu',
       name: sanitizeText(rawGift.name, 18) || '玩家', item: sanitizeText(rawGift.item, 24),
+      count: Math.max(1, Math.floor(safeNumber(rawGift.count, 1))),
       category: sanitizeText(rawGift.category, 16), cost: Math.max(0, safeNumber(rawGift.cost)),
-      affectionGain: safeNumber(rawGift.affectionGain), coins: Math.max(0, safeNumber(rawGift.coins)),
+      singleCost: Math.max(0, safeNumber(rawGift.singleCost)),
+      affectionGain: safeNumber(rawGift.affectionGain),
+      singleAffection: safeNumber(rawGift.singleAffection),
+      coins: Math.max(0, safeNumber(rawGift.coins)),
       affection: safeNumber(rawGift.affection), relation: sanitizeText(rawGift.relation, 16),
       relationProgress: Math.max(0, Math.min(1, safeNumber(rawGift.relationProgress))),
       gifts: (Array.isArray(rawGift.gifts) ? rawGift.gifts : []).slice(0, 40).map((gift) => ({
@@ -972,6 +1317,19 @@ function drawCover(ctx, image, width, height) {
   ctx.drawImage(image, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
 }
 
+function hexToRgba(hex, alpha = 1) {
+  if (!hex || typeof hex !== 'string') return `rgba(236, 201, 75, ${alpha})`;
+  let h = hex.replace('#', '').trim();
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  if (h.length >= 6) {
+    const r = parseInt(h.slice(0, 2), 16) || 0;
+    const g = parseInt(h.slice(2, 4), 16) || 0;
+    const b = parseInt(h.slice(4, 6), 16) || 0;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  return `rgba(236, 201, 75, ${alpha})`;
+}
+
 function roundedRect(ctx, x, y, width, height, radius) {
   const r = Math.min(radius, width / 2, height / 2);
   ctx.beginPath();
@@ -1067,6 +1425,14 @@ function drawModules(ctx, modules, startY) {
     ctx.font = '700 19px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
     ctx.fillStyle = color;
     ctx.fillText(module.name, x + 20, y + 27, 265);
+    if (module.key==='cricket') {
+      ctx.fillStyle='#f2efe8';
+      ctx.font='17px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
+      ctx.fillText(module.plays+'场 · '+module.wins+'胜 / '+module.losses+'负',x+20,y+55,columnWidth-40);
+      ctx.fillStyle='#bfc9c6';
+      ctx.fillText('中奖率 '+module.hitRate+' · 最高赔率 '+module.maxOdds,x+20,y+83,columnWidth-40);
+      return;
+    }
     ctx.textAlign = 'right';
     ctx.fillStyle = module.affection >= 0 ? '#82d5d0' : '#ef8d7f';
     ctx.fillText(`好感净值 ${signedNumber(module.affection)}`, x + columnWidth - 16, y + 27, 180);
@@ -1267,7 +1633,7 @@ function drawPlayingCard(ctx, card, x, y, width, height) {
   ctx.strokeStyle = 'rgba(15,20,22,0.55)';
   ctx.lineWidth = 1.5;
   ctx.stroke();
-  const red = card.suit === 'H' || card.suit === 'D';
+  const red = card.suit === 'H' || card.suit === 'D' || card.rank === '大王';
   ctx.fillStyle = red ? '#c83f49' : '#172124';
   const rank = String(card.rank || '');
   const rankFontSize = rank.length > 1
@@ -1277,7 +1643,10 @@ function drawPlayingCard(ctx, card, x, y, width, height) {
   ctx.textAlign = 'center';
   ctx.fillText(rank, x + width / 2, y + Math.round(height * 0.38), width - 6);
   ctx.textAlign = 'left';
-  drawPlayingCardSuit(ctx, card.suit, x + width / 2, y + Math.round(height * 0.70), Math.min(width * 0.40, height * 0.28));
+  if (rank === '大王' || rank === '小王') {
+    ctx.font = `700 ${Math.max(9, Math.floor(width * 0.20))}px Arial, sans-serif`;
+    ctx.textAlign = 'center'; ctx.fillText('JOKER', x + width / 2, y + Math.round(height * 0.75), width - 10); ctx.textAlign = 'left';
+  } else drawPlayingCardSuit(ctx, card.suit, x + width / 2, y + Math.round(height * 0.70), Math.min(width * 0.40, height * 0.28));
 }
 
 function pokerSeatPositions(count) {
@@ -2435,16 +2804,16 @@ function drawSlotFrame(ctx, table, frameIndex = 12, isFinal = false) {
   }
 }
 
-function renderSlotGif(table) {
+function renderSlotGif(table, { web = false } = {}) {
   const width = 1200;
   const height = 900;
-  const encoder = new GifEncoder(width, height);
-  encoder.setRepeat(0);
+  const encoder = new GifEncoder(width, height, {deltaFrames:web});
+  encoder.setRepeat(web ? -1 : 0);
 
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
   // 12 frames: 前11帧过渡动画 (80~200ms)，最后一帧 30000cs (300秒) 锁定定格画面
-  const delays = [8, 8, 9, 10, 10, 10, 12, 15, 18, 18, 20, 30000];
+  const delays = [8, 8, 9, 10, 10, 10, 12, 15, 18, 18, 20, web ? 20 : 30000];
 
   for (let i = 1; i <= 12; i++) {
     drawSlotFrame(ctx, table, i, i === 12);
@@ -2490,6 +2859,8 @@ function drawLotteryScene(ctx, view) {
   ctx.fillStyle = '#fff3d8'; ctx.font = '800 30px "Microsoft YaHei", sans-serif'; ctx.fillText(`第 ${scene.issue} 期`, 82, 154);
   ctx.fillStyle = '#ffd6a3'; ctx.font = '15px "Microsoft YaHei", sans-serif'; ctx.fillText('每日18:00静默开奖 · 兑奖有效期至下一次开奖', 82, 179);
   ctx.textAlign = 'right'; ctx.fillStyle = '#fff3d8'; ctx.font = '800 25px "Microsoft YaHei", sans-serif'; ctx.fillText(`${scene.price} 币 / 注`, 1114, 157); ctx.textAlign = 'left';
+  ctx.fillStyle = '#7d2835'; ctx.font = '700 14px "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🎰 大奖储备 ${videoPokerNumber(scene.grandJackpot || 0)} 币 · 特等奖取开奖时储备的50%，由中奖注数平分`, 82, 211, 930);
 
   if (scene.mode === 'menu') {
     ctx.fillStyle = '#173f40'; ctx.font = '800 22px "Microsoft YaHei", sans-serif'; ctx.fillText('选号范围', 82, 238);
@@ -2501,12 +2872,13 @@ function drawLotteryScene(ctx, view) {
     ctx.fillStyle = '#f7e4a6'; ctx.font = '800 16px "Microsoft YaHei", sans-serif'; ctx.fillText('单注  .双色球 1 2 3 4 5 1', 646, 384);
     roundedRect(ctx, 620, 409, 492, 46, 6); ctx.fillStyle = '#214d4d'; ctx.fill();
     ctx.fillStyle = '#d9f3d8'; ctx.font = '800 15px "Microsoft YaHei", sans-serif'; ctx.fillText('批量  机选10 · 多组用 / · 单组末尾xN', 646, 438);
-    ctx.fillStyle = '#173f40'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.fillText('固定奖级', 82, 468);
+    ctx.fillStyle = '#173f40'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.fillText('奖级与大奖规则', 82, 468);
     scene.prizeTable.forEach((row, index) => {
       const column = index % 4; const line = Math.floor(index / 4); const x = 82 + column * 257; const y = 492 + line * 78;
       roundedRect(ctx, x, y, 237, 62, 5); ctx.fillStyle = index < 4 ? '#fff0b0' : '#edf3ef'; ctx.fill();
       ctx.fillStyle = '#7d2835'; ctx.font = '800 14px "Microsoft YaHei", sans-serif'; ctx.fillText(`${row.tier} · ${row.label}`, x + 14, y + 24, 208);
-      ctx.fillStyle = '#173f40'; ctx.font = '800 19px "Microsoft YaHei", sans-serif'; ctx.fillText(`${row.prize} 游戏币`, x + 14, y + 49);
+      ctx.fillStyle = '#173f40'; ctx.font = '800 19px "Microsoft YaHei", sans-serif';
+      ctx.fillText(row.tier === '特等奖' ? '开奖时取大奖储备50%' : `${row.prize} 游戏币`, x + 14, y + 49);
     });
   } else if (scene.mode === 'history') {
     ctx.fillStyle = '#173f40'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.fillText('个人兑奖记录', 78, 232); ctx.fillText('全局开奖记录', 650, 232);
@@ -2589,16 +2961,18 @@ function drawLoanScene(ctx, view) {
     ctx.fillStyle = item[2]; ctx.font = '800 29px "Microsoft YaHei", sans-serif'; ctx.fillText(item[1], x, y + 40, 360);
   });
   roundedRect(ctx, 190, 478, 820, 94, 6); ctx.fillStyle = scene.outstanding ? '#fff0b0' : '#e2eee9'; ctx.fill();
-  ctx.fillStyle = '#173f40'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.outstanding ? '自动还款规则' : '申请条件', 216, 512);
+  ctx.fillStyle = '#173f40'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.outstanding ? '还款规则' : '申请条件', 216, 512);
   ctx.fillStyle = '#725f54'; ctx.font = '15px "Microsoft YaHei", sans-serif';
-  ctx.fillText(scene.outstanding ? '游戏币每次达到345时，自动收回一笔195，并恢复该笔好感损失的50%。' : '游戏币低于150时，可申请150游戏币；每笔固定应还195。', 216, 545, 760);
+  ctx.fillText(scene.outstanding ? '达到345币自动还款195(恢复50%好感)；亦可发送“.借款 还款”主动归还。' : '游戏币低于150时，可申请150游戏币；每笔固定应还195。', 216, 545, 760);
   ctx.fillStyle = '#725f54'; ctx.font = '14px "Microsoft YaHei", sans-serif'; ctx.fillText(`累计借入 ${scene.totalBorrowed} · 累计归还 ${scene.totalRepaid} · 好感扣除 ${scene.totalAffectionLost} · 已恢复 ${scene.totalAffectionRestored}`, 190, 625, 820);
   if (scene.mode === 'borrowed') {
-    ctx.fillStyle = '#a23b45'; ctx.font = '800 24px "Microsoft YaHei", sans-serif'; ctx.fillText(`本次到账 +${scene.borrowed}币  ·  好感 ${scene.affectionDelta}`, 190, 682);
+    ctx.fillStyle = '#a23b45'; ctx.font = '800 24px "Microsoft YaHei", sans-serif'; ctx.fillText(`本次到账 +${scene.borrowed}币  ·  好感 ${scene.affectionDelta}${scene.isLastChance ? '（⚠️最后一次机会）' : ''}`, 190, 682);
+  } else if (scene.mode === 'refused' || scene.refused) {
+    ctx.fillStyle = '#a23b45'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.fillText('借贷已冻结：好感处于厌恶且用尽机会，好感回升(≥-100)前不可借款', 190, 682);
   } else if (scene.lastSettlement) {
-    ctx.fillStyle = '#2f7c73'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.fillText(`最近还款：${scene.lastSettlement.count}笔 / ${scene.lastSettlement.repaid}币 / 恢复${scene.lastSettlement.restored}好感`, 190, 682, 820);
+    ctx.fillStyle = '#2f7c73'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.fillText(`最近还款：${scene.lastSettlement.count}笔 / ${scene.lastSettlement.repaid}币 / 恢复${scene.lastSettlement.restored}好感 (下调一档)`, 190, 682, 820);
   } else {
-    ctx.fillStyle = scene.eligible ? '#2f7c73' : '#8a6f60'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.eligible ? '可以申请：.借款 申请' : '当前余额不符合借款条件', 190, 682);
+    ctx.fillStyle = scene.eligible ? '#2f7c73' : '#8a6f60'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.eligible ? (scene.inLowestTier ? '最后借贷机会：.借款 申请' : '可以申请：.借款 申请') : '当前不符合借款条件', 190, 682);
   }
   ctx.fillStyle = '#725346'; ctx.font = '14px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(view.quote || '借款次数越多，下一笔扣除的好感越多。', 600, 778, 820); ctx.textAlign = 'left';
 }
@@ -2649,8 +3023,8 @@ function drawVideoPokerMenu(ctx, scene) {
     const x = 72 + index * 358; const y = 270; roundedRect(ctx, x, y, 330, 405, 12); ctx.fillStyle = 'rgba(8,17,19,0.92)'; ctx.fill();
     ctx.strokeStyle = mode.color; ctx.lineWidth = 2; ctx.stroke(); drawPlayingCard(ctx, mode.card, x + 105, y + 36, 120, 166);
     ctx.fillStyle = mode.color; ctx.font = '800 30px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(mode.title, x + 165, y + 244, 290);
-    ctx.fillStyle = '#f7f3ea'; ctx.font = '800 40px Arial, sans-serif'; ctx.fillText(`${mode.stake}`, x + 165, y + 298); ctx.fillStyle = '#aeb8b5'; ctx.font = '15px "Microsoft YaHei", sans-serif'; ctx.fillText('游戏币 / 局', x + 165, y + 325);
-    ctx.fillStyle = '#d3d9d6'; ctx.font = '14px "Microsoft YaHei", sans-serif'; ctx.fillText(mode.text, x + 165, y + 365, 290); ctx.textAlign = 'left';
+    ctx.fillStyle = '#f7f3ea'; ctx.font = '800 32px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.customStake ? '自定义投注' : `${mode.stake}`, x + 165, y + 298); ctx.fillStyle = '#aeb8b5'; ctx.font = '15px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.customStake ? '无固定最大额 · 以余额结算' : '游戏币 / 局', x + 165, y + 325);
+    ctx.fillStyle = '#d3d9d6'; ctx.font = '14px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.customStake && mode.stake===50 ? '一次保留 · 独立五手 · 总注均分五手' : mode.text, x + 165, y + 365, 290); ctx.textAlign = 'left';
   });
   ctx.fillStyle = '#f3c969'; ctx.font = '800 20px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(`渐进Jackpot · ${videoPokerNumber(scene.jackpot)} 游戏币`, 600, 731); ctx.textAlign = 'left';
 }
@@ -2676,7 +3050,7 @@ function drawVideoPokerFiveHands(ctx, scene) {
   scene.hands.forEach((hand, index) => {
     const y = 258 + index * 90; roundedRect(ctx, 72, y, 1046, 80, 8); ctx.fillStyle = index % 2 ? 'rgba(8,17,19,0.88)' : 'rgba(19,37,39,0.90)'; ctx.fill();
     ctx.fillStyle = '#f3c969'; ctx.font = '800 17px Arial, sans-serif'; ctx.fillText(`HAND ${index + 1}`, 92, y + 32);
-    ctx.fillStyle = '#aeb8b5'; ctx.font = '13px "Microsoft YaHei", sans-serif'; ctx.fillText('每手10币', 92, y + 56);
+    ctx.fillStyle = '#aeb8b5'; ctx.font = '13px "Microsoft YaHei", sans-serif'; ctx.fillText(`每手${videoPokerNumber(scene.stake/5)}币`, 92, y + 56);
     const width = 48; const gap = 10; hand.forEach((card, cardIndex) => drawPlayingCard(ctx, card, 225 + cardIndex * (width + gap), y + 7, width, 66));
     ctx.fillStyle = scene.handPayouts[index] > 0 ? '#82d5d0' : '#aeb8b5'; ctx.font = '800 18px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.handNames[index] || '未成牌', 550, y + 32, 290);
     ctx.textAlign = 'right'; ctx.fillStyle = scene.handPayouts[index] > 0 ? '#f3c969' : '#77827f'; ctx.font = '800 24px "Microsoft YaHei", Arial, sans-serif'; ctx.fillText(`${videoPokerNumber(scene.handPayouts[index] || 0)}币`, 1090, y + 49); ctx.textAlign = 'left';
@@ -2730,7 +3104,7 @@ function drawVideoPokerScene(ctx, view) {
   if (scene.mode === 'menu') drawVideoPokerMenu(ctx, scene);
   else if (scene.mode === 'stats') drawVideoPokerStats(ctx, scene);
   else if (scene.mode === 'gamble' || scene.mode === 'revive') drawVideoPokerGamble(ctx, scene);
-  else if (scene.stake === 50 && scene.hands.length) drawVideoPokerFiveHands(ctx, scene);
+  else if (scene.variant === '五手扑克' && scene.hands.length) drawVideoPokerFiveHands(ctx, scene);
   else drawVideoPokerSingleHand(ctx, scene);
   drawVideoPokerFooter(ctx, view, scene);
 }
@@ -2818,7 +3192,7 @@ function drawDmdTable(ctx, view) {
   ctx.textAlign = 'center'; ctx.fillStyle = '#c4d0cc'; ctx.font = '14px "Microsoft YaHei", sans-serif'; ctx.fillText(table.status === 'finished' ? '本局已经结算' : table.status === 'waiting' ? '等待房主开始' : table.status === 'menu' ? '十花色甲板示例' : `当前行动 · ${table.currentName || '等待'}`, 600, 231);
   const uniqueSuits = new Set(table.board.map((card) => card.suit)).size;
   ctx.fillStyle = uniqueSuits >= 8 ? '#f2cf68' : '#f1eee6'; ctx.font = '700 24px "Microsoft YaHei", sans-serif'; ctx.fillText(`甲板 ${table.board.length} 张 · ${uniqueSuits}/10 花色`, 600, 260);
-  if (table.forcedDraws > 0) { roundedRect(ctx, 485, 270, 230, 28, 14); ctx.fillStyle = '#8f2f39'; ctx.fill(); ctx.fillStyle = '#ffe0d7'; ctx.font = '700 13px "Microsoft YaHei", sans-serif'; ctx.fillText(`海怪强制再抽 ${table.forcedDraws} 张`, 600, 289); }
+  if (table.forcedDraws > 0) { roundedRect(ctx, 485, 270, 230, 28, 14); ctx.fillStyle = '#8f2f39'; ctx.fill(); ctx.fillStyle = '#ffe0d7'; ctx.font = '700 13px "Microsoft YaHei", sans-serif'; ctx.fillText(`海怪后方还缺 ${table.forcedDraws} 张`, 600, 289); }
 
   const count = Math.max(1, table.board.length); const cardWidth = count > 8 ? 62 : count > 6 ? 70 : 78; const cardHeight = cardWidth * 1.42; const gap = count > 8 ? 7 : 10;
   const boardWidth = table.board.length ? table.board.length * cardWidth + (table.board.length - 1) * gap : 10 * 52 + 9 * 8;
@@ -3547,9 +3921,19 @@ function drawFishingCardTable(ctx, view) {
 function categoryColor(category) {
   const colors = {
     '甜食': '#f2a6c3', '零食': '#f3c969', '饮品': '#82d5d0',
-    '餐点': '#ef9f74', '生活用品': '#9bb7d4', '家具': '#b4d58d'
+    '餐点': '#ef9f74', '生活用品': '#9bb7d4', '家具': '#b4d58d',
+    '奢侈典藏': '#e5b382', '奇迹科技': '#7bc5f7'
   };
   return colors[category] || '#d7c49e';
+}
+
+function formatGiftCost(cost) {
+  const c = Math.floor(cost || 0);
+  if (c >= 10000) {
+    if (c % 10000 === 0) return `${c / 10000}万`;
+    return `${(c / 10000).toFixed(1).replace(/\.0$/, '')}万`;
+  }
+  return String(c);
 }
 
 function drawHeartIcon(ctx, x, y, size, color) {
@@ -3577,14 +3961,14 @@ function drawGiftIcon(ctx, x, y, size, color) {
 
 function drawRelationProgress(ctx, x, y, width, relation, affection, progress, color) {
   ctx.fillStyle = '#eef1ed'; ctx.font = '700 18px "Microsoft YaHei", sans-serif'; ctx.fillText(`关系 · ${relation || '初见'}`, x, y);
-  ctx.textAlign = 'right'; ctx.fillStyle = color; ctx.fillText(`${Math.floor(affection)} 好感`, x + width, y); ctx.textAlign = 'left';
+  ctx.textAlign = 'right'; ctx.fillStyle = color; ctx.fillText(`${Math.floor(affection).toLocaleString('en-US')} 好感`, x + width, y); ctx.textAlign = 'left';
   roundedRect(ctx, x, y + 16, width, 14, 7); ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.fill();
   const fillWidth = width * Math.max(0, Math.min(1, progress));
   if (fillWidth > 0) { roundedRect(ctx, x, y + 16, fillWidth, 14, 7); ctx.fillStyle = color; ctx.fill(); }
 }
 
 function drawDailyScene(ctx, view) {
-  const scene = view.dailyScene; const tierColors = { basic: '#f3c969', better: '#82d5d0', best: '#d9a7ff' }; const accent = tierColors[scene.tier] || tierColors.basic; const claimed = scene.status === 'claimed';
+  const scene = view.dailyScene; const tierColors = { basic: '#f3c969', better: '#82d5d0', best: '#d9a7ff' }; const accent = tierColors[scene.tier] || tierColors.basic; const claimed = scene.status === 'claimed', pending = scene.status === 'menu';
   drawSceneHeader(ctx, view, accent);
   roundedRect(ctx, 72, 126, 340, 456, 8); ctx.fillStyle = 'rgba(12,18,20,0.91)'; ctx.fill();
   ctx.strokeStyle = 'rgba(243,201,105,0.58)'; ctx.lineWidth = 2; ctx.stroke();
@@ -3597,93 +3981,137 @@ function drawDailyScene(ctx, view) {
   roundedRect(ctx, 117, 444, 250, 64, 32); ctx.fillStyle = claimed ? 'rgba(130,213,208,0.17)' : 'rgba(255,255,255,0.08)'; ctx.fill();
   ctx.strokeStyle = claimed ? '#82d5d0' : '#aeb7b4'; ctx.lineWidth = 2; ctx.stroke();
   ctx.fillStyle = claimed ? '#82d5d0' : '#c7cfcc'; ctx.font = '700 22px "Microsoft YaHei", sans-serif';
-  ctx.fillText(claimed ? '今日补给已到账' : '今天已经领取', 242, 484, 220); ctx.textAlign = 'left';
+  ctx.fillText(pending ? '今日补给待领取' : claimed ? '今日补给已到账' : '今天已经领取', 242, 484, 220); ctx.textAlign = 'left';
 
   roundedRect(ctx, 442, 126, 686, 456, 8); ctx.fillStyle = 'rgba(12,18,20,0.91)'; ctx.fill();
   ctx.fillStyle = '#f5f0e5'; ctx.font = '700 30px "Microsoft YaHei", sans-serif'; ctx.fillText(`${scene.name} 的今日补给`, 480, 179, 600);
-  ctx.fillStyle = accent; ctx.font = '700 17px "Microsoft YaHei", sans-serif'; ctx.fillText(`${scene.tierName} · ${claimed ? '签到奖励已经写入专属档案' : '奖励已经领取，本日不可重复获得'}`, 480, 210, 600);
+  ctx.fillStyle = accent; ctx.font = '700 17px "Microsoft YaHei", sans-serif'; ctx.fillText(pending ? '签到后揭晓今日待遇 · 奖励按原插件规则结算' : `${scene.tierName} · ${claimed ? '签到奖励已经写入专属档案' : '奖励已经领取，本日不可重复获得'}`, 480, 210, 600);
 
   roundedRect(ctx, 480, 246, 282, 138, 7); ctx.fillStyle = 'rgba(243,201,105,0.10)'; ctx.fill();
-  drawCoinIcon(ctx, 533, 315, 62); ctx.fillStyle = '#f3c969'; ctx.font = '700 40px "Microsoft YaHei", sans-serif'; ctx.fillText(`+${Math.floor(scene.coinsReward)}`, 584, 312, 145);
+  drawCoinIcon(ctx, 533, 315, 62); ctx.fillStyle = '#f3c969'; ctx.font = '700 40px "Microsoft YaHei", sans-serif'; ctx.fillText(pending ? '?' : `+${Math.floor(scene.coinsReward)}`, 584, 312, 145);
   ctx.fillStyle = '#d4d9d6'; ctx.font = '16px "Microsoft YaHei", sans-serif'; ctx.fillText('游戏币补给', 584, 343);
   roundedRect(ctx, 785, 246, 305, 138, 7); ctx.fillStyle = 'rgba(239,141,127,0.10)'; ctx.fill();
   drawHeartIcon(ctx, 824, 289, 56, '#ef8d7f'); ctx.fillStyle = '#ef8d7f'; ctx.font = '700 40px "Microsoft YaHei", sans-serif';
-  ctx.fillText(`${scene.affectionReward >= 0 ? '+' : ''}${Math.floor(scene.affectionReward)}`, 886, 312, 155);
+  ctx.fillText(pending ? '?' : `${scene.affectionReward >= 0 ? '+' : ''}${Math.floor(scene.affectionReward)}`, 886, 312, 155);
   ctx.fillStyle = '#d4d9d6'; ctx.font = '16px "Microsoft YaHei", sans-serif'; ctx.fillText('好感变化', 886, 343);
   ctx.fillStyle = '#bfc9c6'; ctx.font = '17px "Microsoft YaHei", sans-serif'; ctx.fillText('当前游戏币', 480, 438);
-  ctx.fillStyle = '#f3c969'; ctx.font = '700 31px "Microsoft YaHei", sans-serif'; ctx.fillText(String(Math.floor(scene.coins)), 480, 477, 245);
+  ctx.fillStyle = '#f3c969'; ctx.font = '700 31px "Microsoft YaHei", sans-serif'; ctx.fillText(String(Math.floor(scene.coins).toLocaleString('en-US')), 480, 477, 245);
   ctx.fillStyle = '#bfc9c6'; ctx.font = '17px "Microsoft YaHei", sans-serif'; ctx.fillText('当前关系', 785, 438);
   ctx.fillStyle = '#82d5d0'; ctx.font = '700 31px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.relation || '初见', 785, 477, 245);
 
   roundedRect(ctx, 72, 610, 1056, 210, 8); ctx.fillStyle = 'rgba(12,18,20,0.91)'; ctx.fill();
   drawRelationProgress(ctx, 112, 663, 976, scene.relation, scene.affection, scene.relationProgress, '#ef8d7f');
   ctx.fillStyle = '#e4e8e5'; ctx.font = '18px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center';
-  wrapLine(ctx, view.quote || '明天再来领取新的日常补给。', 900).slice(0, 3).forEach((row, index) => ctx.fillText(row, 600, 742 + index * 28, 900));
+  wrapLine(ctx, view.quote || (pending ? '点击领取今日签到补给，揭晓今日待遇。' : '明天再来领取新的日常补给。'), 900).slice(0, 3).forEach((row, index) => ctx.fillText(row, 600, 742 + index * 28, 900));
   ctx.textAlign = 'left';
 }
 
 function drawGiftMenu(ctx, view) {
-  const scene = view.giftScene; const categoryOrder = ['甜食', '零食', '饮品', '餐点', '生活用品', '家具'];
+  const scene = view.giftScene;
+  const categoryOrder = ['甜食', '零食', '饮品', '餐点', '生活用品', '家具', '奢侈典藏', '奇迹科技'];
   const grouped = {};
   scene.gifts.forEach((gift) => { if (!grouped[gift.category]) grouped[gift.category] = []; grouped[gift.category].push(gift); });
-  const categories = categoryOrder.filter((category) => grouped[category]).concat(Object.keys(grouped).filter((category) => categoryOrder.indexOf(category) < 0)).slice(0, 6);
+  const categories = categoryOrder.filter((category) => grouped[category]).concat(Object.keys(grouped).filter((category) => categoryOrder.indexOf(category) < 0)).slice(0, 8);
   drawSceneHeader(ctx, view, '#ef8d7f');
   roundedRect(ctx, 80, 112, 1040, 54, 7); ctx.fillStyle = 'rgba(10,15,17,0.88)'; ctx.fill();
   ctx.fillStyle = '#f5f0e8'; ctx.font = '700 18px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.name, 104, 146, 250);
-  ctx.fillStyle = '#f3c969'; ctx.fillText(`${Math.floor(scene.coins)} 游戏币`, 410, 146, 230);
-  ctx.fillStyle = '#ef8d7f'; ctx.fillText(`${Math.floor(scene.affection)} 好感`, 700, 146, 220);
+  ctx.fillStyle = '#f3c969'; ctx.fillText(`${Math.floor(scene.coins).toLocaleString('en-US')} 游戏币`, 390, 146, 250);
+  ctx.fillStyle = '#ef8d7f'; ctx.fillText(`${Math.floor(scene.affection).toLocaleString('en-US')} 好感`, 690, 146, 230);
   ctx.textAlign = 'right'; ctx.fillStyle = '#82d5d0'; ctx.fillText(scene.relation || '初见', 1090, 146, 150); ctx.textAlign = 'left';
 
+  const cols = categories.length > 6 ? 4 : 3;
+  const cardW = cols === 4 ? 255 : 340;
+  const cardH = 282;
+  const gapX = cols === 4 ? 20 : 20;
+  const startX = cols === 4 ? 60 : 80;
+
   categories.forEach((category, index) => {
-    const x = 80 + (index % 3) * 360; const y = 184 + Math.floor(index / 3) * 304; const color = categoryColor(category);
-    roundedRect(ctx, x, y, 340, 282, 8); ctx.fillStyle = 'rgba(10,15,17,0.91)'; ctx.fill();
-    ctx.strokeStyle = `${color}99`; ctx.lineWidth = 1.5; ctx.stroke(); ctx.fillStyle = color; ctx.fillRect(x, y, 340, 6);
-    ctx.beginPath(); ctx.arc(x + 34, y + 38, 19, 0, Math.PI * 2); ctx.fillStyle = `${color}33`; ctx.fill();
-    ctx.fillStyle = color; ctx.font = '700 18px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(category.slice(0, 1), x + 34, y + 45); ctx.textAlign = 'left';
-    ctx.fillStyle = color; ctx.font = '700 22px "Microsoft YaHei", sans-serif'; ctx.fillText(category, x + 65, y + 46, 230);
+    const col = index % cols;
+    const row = Math.floor(index / cols);
+    const x = startX + col * (cardW + gapX);
+    const y = 184 + row * 304;
+    const color = categoryColor(category);
+    roundedRect(ctx, x, y, cardW, cardH, 8); ctx.fillStyle = 'rgba(10,15,17,0.91)'; ctx.fill();
+    ctx.strokeStyle = `${color}99`; ctx.lineWidth = 1.5; ctx.stroke(); ctx.fillStyle = color; ctx.fillRect(x, y, cardW, 6);
+
+    const iconR = cols === 4 ? 16 : 19;
+    const iconX = x + (cols === 4 ? 26 : 34);
+    const iconY = y + 38;
+    ctx.beginPath(); ctx.arc(iconX, iconY, iconR, 0, Math.PI * 2); ctx.fillStyle = `${color}33`; ctx.fill();
+    ctx.fillStyle = color; ctx.font = `700 ${cols === 4 ? 15 : 18}px "Microsoft YaHei", sans-serif`; ctx.textAlign = 'center'; ctx.fillText(category.slice(0, 1), iconX, iconY + (cols === 4 ? 5 : 7)); ctx.textAlign = 'left';
+    ctx.fillStyle = color; ctx.font = `700 ${cols === 4 ? 18 : 22}px "Microsoft YaHei", sans-serif`; ctx.fillText(category, iconX + iconR + 10, y + (cols === 4 ? 44 : 46), cardW - iconR - 45);
+
     (grouped[category] || []).slice(0, 4).forEach((gift, giftIndex) => {
       const rowY = y + 72 + giftIndex * 48;
-      roundedRect(ctx, x + 18, rowY, 304, 39, 5); ctx.fillStyle = 'rgba(255,255,255,0.055)'; ctx.fill();
-      ctx.fillStyle = '#edf0ec'; ctx.font = '600 16px "Microsoft YaHei", sans-serif'; ctx.fillText(gift.name, x + 31, rowY + 25, 120);
-      ctx.fillStyle = '#f3c969'; ctx.font = '14px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'right'; ctx.fillText(`${Math.floor(gift.cost)}币`, x + 242, rowY + 25, 70);
-      ctx.fillStyle = '#ef8d7f'; ctx.fillText(`+${Math.floor(gift.affection)}`, x + 307, rowY + 25, 54); ctx.textAlign = 'left';
+      const rowW = cardW - 28;
+      roundedRect(ctx, x + 14, rowY, rowW, 39, 5); ctx.fillStyle = 'rgba(255,255,255,0.055)'; ctx.fill();
+      ctx.fillStyle = '#edf0ec'; ctx.font = `600 ${cols === 4 ? 14 : 16}px "Microsoft YaHei", sans-serif`;
+      ctx.fillText(gift.name, x + 24, rowY + 25, cols === 4 ? 92 : 120);
+
+      const costText = `${formatGiftCost(gift.cost)}币`;
+      const affText = `+${Math.floor(gift.affection) >= 10000 ? formatGiftCost(gift.affection) : Math.floor(gift.affection)}`;
+      ctx.font = '13px "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#f3c969'; ctx.textAlign = 'right';
+      ctx.fillText(costText, x + rowW - (cols === 4 ? 44 : 56), rowY + 25, cols === 4 ? 52 : 70);
+      ctx.fillStyle = '#ef8d7f';
+      ctx.fillText(affText, x + rowW + 4, rowY + 25, cols === 4 ? 42 : 54);
+      ctx.textAlign = 'left';
     });
   });
   ctx.fillStyle = '#dbe1de'; ctx.font = '16px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(view.quote || '发送 .投喂 <礼物名>，从礼物架中挑一份心意。', 600, 838, 1040); ctx.textAlign = 'left';
+  ctx.fillText(view.quote || '发送 .投喂 <礼物名> [数量]，从礼物架中挑一份心意。（支持批量赠送，如 .投喂 蛋糕 10）', 600, 838, 1040); ctx.textAlign = 'left';
 }
 
 function drawGiftResult(ctx, view) {
   const scene = view.giftScene; const insufficient = scene.mode === 'insufficient';
   const color = insufficient ? '#ef8d7f' : categoryColor(scene.category);
+  const count = scene.count || 1;
   drawSceneHeader(ctx, view, color);
   roundedRect(ctx, 72, 126, 430, 608, 8); ctx.fillStyle = 'rgba(10,15,17,0.91)'; ctx.fill();
   ctx.strokeStyle = `${color}99`; ctx.lineWidth = 2; ctx.stroke();
   drawGiftIcon(ctx, 151, 201, 270, color);
   roundedRect(ctx, 153, 509, 268, 38, 19); ctx.fillStyle = `${color}22`; ctx.fill();
   ctx.fillStyle = color; ctx.font = '700 17px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center'; ctx.fillText(scene.category || '礼物', 287, 535, 230);
-  ctx.fillStyle = '#f6f2e9'; ctx.font = '700 35px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.item || '礼物', 287, 597, 350);
+  ctx.fillStyle = '#f6f2e9'; ctx.font = `700 ${count > 1 ? 31 : 35}px "Microsoft YaHei", sans-serif`;
+  const itemTitle = count > 1 ? `${scene.item} ×${count}` : (scene.item || '礼物');
+  ctx.fillText(itemTitle, 287, 597, 360);
   ctx.fillStyle = insufficient ? '#ef8d7f' : '#82d5d0'; ctx.font = '700 20px "Microsoft YaHei", sans-serif';
-  ctx.fillText(insufficient ? '游戏币不足 · 尚未送出' : '礼物已送达', 287, 648, 340); ctx.textAlign = 'left';
+  ctx.fillText(insufficient ? '游戏币不足 · 尚未送出' : (count > 1 ? `批量赠礼已送达（共${count}件）` : '礼物已送达'), 287, 648, 340); ctx.textAlign = 'left';
 
   roundedRect(ctx, 532, 126, 596, 608, 8); ctx.fillStyle = 'rgba(10,15,17,0.91)'; ctx.fill();
   ctx.fillStyle = '#f5f0e8'; ctx.font = '700 28px "Microsoft YaHei", sans-serif'; ctx.fillText(`${scene.name} 的赠礼记录`, 572, 181, 510);
-  ctx.fillStyle = '#bfc9c6'; ctx.font = '16px "Microsoft YaHei", sans-serif'; ctx.fillText(insufficient ? '余额不足，本次不会扣费或增加好感' : '花费与好感变化已经写入专属档案', 572, 213, 510);
+  ctx.fillStyle = '#bfc9c6'; ctx.font = '16px "Microsoft YaHei", sans-serif';
+  const subtitleText = insufficient
+    ? '余额不足，本次不会扣费或增加好感'
+    : (count > 1 ? `批量赠送成功（×${count}件），花费与好感已记入档案` : '花费与好感变化已经写入专属档案');
+  ctx.fillText(subtitleText, 572, 213, 510);
+
   roundedRect(ctx, 572, 250, 238, 122, 7); ctx.fillStyle = 'rgba(243,201,105,0.10)'; ctx.fill();
-  drawCoinIcon(ctx, 614, 311, 46); ctx.fillStyle = insufficient ? '#ef8d7f' : '#f3c969'; ctx.font = '700 32px "Microsoft YaHei", sans-serif';
-  ctx.fillText(insufficient ? `需 ${Math.floor(scene.cost)}` : `-${Math.floor(scene.cost)}`, 654, 310, 130); ctx.fillStyle = '#cbd2cf'; ctx.font = '15px "Microsoft YaHei", sans-serif'; ctx.fillText('游戏币', 654, 341);
+  drawCoinIcon(ctx, 614, 311, 46); ctx.fillStyle = insufficient ? '#ef8d7f' : '#f3c969';
+  const costNumber = Math.floor(scene.cost || 0);
+  ctx.font = `700 ${costNumber >= 1000000 ? 24 : costNumber >= 100000 ? 28 : 32}px "Microsoft YaHei", sans-serif`;
+  ctx.fillText(insufficient ? `需 ${costNumber.toLocaleString('en-US')}` : `-${costNumber.toLocaleString('en-US')}`, 654, 310, 145);
+  ctx.fillStyle = '#cbd2cf'; ctx.font = '15px "Microsoft YaHei", sans-serif';
+  ctx.fillText(count > 1 ? `游戏币 (单价${formatGiftCost(scene.singleCost || (costNumber / count))})` : '游戏币', 654, 341, 145);
+
   roundedRect(ctx, 832, 250, 256, 122, 7); ctx.fillStyle = 'rgba(239,141,127,0.10)'; ctx.fill();
-  drawHeartIcon(ctx, 870, 289, 44, '#ef8d7f'); ctx.fillStyle = '#ef8d7f'; ctx.font = '700 32px "Microsoft YaHei", sans-serif';
-  ctx.fillText(`+${Math.floor(scene.affectionGain)}`, 922, 310, 130); ctx.fillStyle = '#cbd2cf'; ctx.font = '15px "Microsoft YaHei", sans-serif'; ctx.fillText(insufficient ? '计划好感' : '好感增加', 922, 341);
+  drawHeartIcon(ctx, 870, 289, 44, '#ef8d7f'); ctx.fillStyle = '#ef8d7f';
+  const affNumber = Math.floor(scene.affectionGain || 0);
+  ctx.font = `700 ${affNumber >= 100000 ? 27 : 32}px "Microsoft YaHei", sans-serif`;
+  ctx.fillText(`+${affNumber.toLocaleString('en-US')}`, 922, 310, 150);
+  ctx.fillStyle = '#cbd2cf'; ctx.font = '15px "Microsoft YaHei", sans-serif';
+  ctx.fillText(insufficient ? '计划好感' : (count > 1 ? `好感增加 (单件+${scene.singleAffection || (affNumber / count)})` : '好感增加'), 922, 341, 150);
+
   ctx.fillStyle = '#bfc9c6'; ctx.font = '16px "Microsoft YaHei", sans-serif'; ctx.fillText('当前游戏币', 572, 425);
-  ctx.fillStyle = '#f3c969'; ctx.font = '700 30px "Microsoft YaHei", sans-serif'; ctx.fillText(String(Math.floor(scene.coins)), 572, 465, 220);
+  ctx.fillStyle = '#f3c969'; ctx.font = '700 30px "Microsoft YaHei", sans-serif'; ctx.fillText(Math.floor(scene.coins || 0).toLocaleString('en-US'), 572, 465, 220);
   ctx.fillStyle = '#bfc9c6'; ctx.font = '16px "Microsoft YaHei", sans-serif'; ctx.fillText('当前关系', 832, 425);
   ctx.fillStyle = '#82d5d0'; ctx.font = '700 30px "Microsoft YaHei", sans-serif'; ctx.fillText(scene.relation || '初见', 832, 465, 220);
+
   drawRelationProgress(ctx, 572, 535, 516, scene.relation, scene.affection, scene.relationProgress, color);
   ctx.fillStyle = '#e1e6e3'; ctx.font = '17px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center';
   wrapLine(ctx, view.quote || '', 490).slice(0, 3).forEach((row, index) => ctx.fillText(row, 830, 641 + index * 27, 490)); ctx.textAlign = 'left';
   ctx.fillStyle = '#cbd2cf'; ctx.font = '15px "Microsoft YaHei", sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText('再次发送 .投喂 可返回礼物架', 600, 838); ctx.textAlign = 'left';
+  ctx.fillText('再次发送 .投喂 可返回礼物架，支持 .投喂 <礼物名> [数量] 批量赠送', 600, 838); ctx.textAlign = 'left';
 }
 
 function drawGiftScene(ctx, view) {
@@ -4312,13 +4740,17 @@ function drawWorkScene(ctx, view) {
     else if (scene.type === 'calculator') {
       const boxX = 112; const boxY = y - 32; const boxW = 660; const boxH = 100;
       roundedRect(ctx, boxX, boxY, boxW, boxH, 14); ctx.fillStyle = 'rgba(17,31,34,0.96)'; ctx.fill(); ctx.strokeStyle = '#82d5d0'; ctx.lineWidth = 2; ctx.stroke();
-      ctx.fillStyle = '#8edbd2'; ctx.font = '14px "Microsoft YaHei", sans-serif'; ctx.fillText(`第${puzzle.level || '?'}关 · 剩余步数 ${puzzle.stepsLeft || 0}/${puzzle.stepLimit || 0}`, boxX + 22, boxY + 28);
+      const portalInfo = puzzle.portal && puzzle.portal[0] ? ` · 传送门 ${puzzle.portal[0]}→${puzzle.portal[1]}` : '';
+      const lockInfo = puzzle.lockPosition ? ` · 锁定第${puzzle.lockPosition}位` : '';
+      ctx.fillStyle = '#8edbd2'; ctx.font = '14px "Microsoft YaHei", sans-serif'; ctx.fillText(`第${puzzle.level || '?'}关 · 剩余步数 ${puzzle.stepsLeft || 0}/${puzzle.stepLimit || 0}${portalInfo}${lockInfo}`, boxX + 22, boxY + 28);
       ctx.fillStyle = '#f4f1e8'; ctx.font = '700 38px Consolas, "Microsoft YaHei", sans-serif'; ctx.textAlign = 'right'; ctx.fillText(String(puzzle.value || '0'), boxX + boxW - 24, boxY + 72); ctx.textAlign = 'left';
-      ctx.fillStyle = '#ffd66e'; ctx.font = '700 23px "Microsoft YaHei", sans-serif'; ctx.fillText(`目标 ${puzzle.target || 0}`, boxX + 24, boxY + 72);
+      ctx.fillStyle = '#ffd66e'; ctx.font = '700 23px "Microsoft YaHei", sans-serif';
+      const storedInfo = puzzle.stored != null ? ` (暂存:${puzzle.stored})` : '';
+      ctx.fillText(`目标 ${puzzle.target || 0}${storedInfo}`, boxX + 24, boxY + 72);
       const buttons = puzzle.options || []; const buttonY = boxY + 132; const buttonW = 150; const buttonH = 58;
       buttons.forEach((option, index) => { const bx = 112 + (index % 4) * 168; const by = buttonY + Math.floor(index / 4) * 78; roundedRect(ctx, bx, by, buttonW, buttonH, 10); ctx.fillStyle = option.color || '#db7633'; ctx.fill(); ctx.fillStyle = '#fff7ed'; ctx.font = '700 18px "Microsoft YaHei", sans-serif'; ctx.fillText(`${option.index}. ${option.label}`, bx + 16, by + 35, buttonW - 26); });
       const history = puzzle.history || []; ctx.fillStyle = '#c9d5d1'; ctx.font = '14px "Microsoft YaHei", sans-serif'; ctx.fillText(history.length ? `操作记录：${history.map((item) => `${item.option}:${item.after}`).join('  ')}` : '操作记录：尚未按键', 112, buttonY + Math.ceil(buttons.length / 4) * 78 + 18, 980);
-      ctx.fillStyle = '#bdcbc5'; ctx.fillText('指令：.打工 按 221122333（连续按键） · 需要参数的按钮请单独输入“按 编号 参数”', 112, buttonY + Math.ceil(buttons.length / 4) * 78 + 48, 980);
+      ctx.fillStyle = '#bdcbc5'; ctx.fillText('指令：.打工 按 221122333（连续按键） · 带参按钮输入“按 编号 参数”（如“按 1 2”）', 112, buttonY + Math.ceil(buttons.length / 4) * 78 + 48, 980);
     }
     else {
       const cell = Math.min(44, Math.floor(850 / Math.max(1, puzzle.width)), Math.floor(315 / Math.max(1, puzzle.height))); const boardWidth = puzzle.width * cell; const boardHeight = puzzle.height * cell; const left = 600 - boardWidth / 2; const top = y - 25; const clues = puzzle.clues || [];
@@ -4418,10 +4850,6512 @@ function drawAlchemyTable(ctx, view, alchemyArt) {
   }
 }
 
-async function renderView(rawView) {
-  const view = normalizeView(rawView);
+function drawCthulhudleScene(ctx, view) {
+  const scene = view.cthulhudleScene || {};
+  const width = 1200;
+  const height = 900;
+
+  // Background overlay (Dark Cthulhu Eldritch Tint)
+  ctx.fillStyle = 'rgba(7, 14, 12, 0.92)';
+  ctx.fillRect(0, 0, width, height);
+
+  // Decorative Eldritch border
+  roundedRect(ctx, 30, 24, 1140, 852, 16);
+  ctx.strokeStyle = 'rgba(46, 204, 140, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Header Title
+  ctx.fillStyle = '#2de296';
+  ctx.font = '800 30px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('克一把 · 克苏鲁神话猜猜乐', 60, 68);
+
+  // Subtitle / Mode
+  const modeTag = scene.mode === 'multi' ? '【多人接力模式】' : '【单人推导模式】';
+  ctx.fillStyle = '#a2b7b0';
+  ctx.font = '600 15px "Microsoft YaHei", sans-serif';
+  ctx.fillText(`${modeTag} 寻找系统隐藏的旧日神话实体 · 最多 8 次猜测`, 60, 96);
+
+  // 8 Attempts Indicator Circles
+  const maxGuesses = scene.maxGuesses || 8;
+  const currentGuesses = Array.isArray(scene.guesses) ? scene.guesses : [];
+  const guessCount = currentGuesses.length;
+  const isFinished = scene.status === 'finished';
+  const isWin = scene.isWin;
+
+  const dotStartX = 720;
+  const dotY = 70;
+  const dotGap = 22;
+  for (let i = 0; i < maxGuesses; i++) {
+    const cx = dotStartX + i * dotGap;
+    ctx.beginPath();
+    ctx.arc(cx, dotY, 7, 0, Math.PI * 2);
+    if (i < guessCount) {
+      if (i === guessCount - 1 && isWin) {
+        ctx.fillStyle = '#2de296';
+      } else {
+        ctx.fillStyle = '#e59b24';
+      }
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  // Legend at top right (Vector dots to avoid emoji tofu boxes)
+  const legItems = [
+    { label: '正确', color: '#2de296' },
+    { label: '接近', color: '#f59e0b' },
+    { label: '差异', color: '#9ca3af' },
+    { label: '↑↓ 数值方向', color: '#e5e7eb', isText: true }
+  ];
+  let legX = 810;
+  legItems.forEach((item) => {
+    if (item.isText) {
+      ctx.fillStyle = item.color;
+      ctx.font = '700 13px "Microsoft YaHei", sans-serif';
+      ctx.fillText(item.label, legX, 98);
+      legX += 90;
+    } else {
+      ctx.beginPath();
+      ctx.arc(legX + 6, 94, 5, 0, Math.PI * 2);
+      ctx.fillStyle = item.color;
+      ctx.fill();
+      ctx.fillStyle = '#d1d5db';
+      ctx.font = '600 13px "Microsoft YaHei", sans-serif';
+      ctx.fillText(item.label, legX + 16, 98);
+      legX += 62;
+    }
+  });
+
+  // Table Structure
+  const tableX = 50;
+  const tableY = 126;
+  const tableW = 1100;
+  const colDefs = [
+    { key: 'name', label: '中文名称', width: 220 },
+    { key: 'category', label: '种类', width: 190 },
+    { key: 'siz', label: '7版体型', width: 170 },
+    { key: 'db', label: 'DB加值', width: 160 },
+    { key: 'sc', label: '理智损失', width: 200 },
+    { key: 'mov', label: '移动', width: 160 }
+  ];
+
+  // Header Row
+  roundedRect(ctx, tableX, tableY, tableW, 40, 8);
+  ctx.fillStyle = 'rgba(16, 28, 25, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(46, 204, 140, 0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  let curX = tableX;
+  colDefs.forEach((col) => {
+    ctx.fillStyle = '#bce6d7';
+    ctx.font = '700 15px "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(col.label, curX + col.width / 2, tableY + 26);
+    curX += col.width;
+  });
+  ctx.textAlign = 'left';
+
+  // Render Guess Rows (up to 8 rows)
+  const rowH = 48;
+  const rowGap = 8;
+  const startRowY = tableY + 48;
+
+  for (let r = 0; r < maxGuesses; r++) {
+    const rowY = startRowY + r * (rowH + rowGap);
+    const guessRow = currentGuesses[r];
+
+    if (!guessRow) {
+      // Empty slot placeholder
+      roundedRect(ctx, tableX, rowY, tableW, rowH, 6);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.font = '600 14px "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`第 ${r + 1} 次猜测`, tableX + tableW / 2, rowY + 29);
+      ctx.textAlign = 'left';
+      continue;
+    }
+
+    let cellX = tableX;
+    colDefs.forEach((col) => {
+      const cellData = guessRow[col.key] || { text: '-', match: 'gray', arrow: 'none' };
+      const cellW = col.width;
+
+      // Color mapping
+      let fillCol = 'rgba(75, 70, 82, 0.85)';
+      let borderCol = 'rgba(255, 255, 255, 0.18)';
+      if (cellData.match === 'green') {
+        fillCol = 'rgba(28, 140, 77, 0.9)';
+        borderCol = '#2de296';
+      } else if (cellData.match === 'yellow') {
+        fillCol = 'rgba(196, 114, 10, 0.9)';
+        borderCol = '#f59e0b';
+      }
+
+      roundedRect(ctx, cellX + 3, rowY, cellW - 6, rowH, 6);
+      ctx.fillStyle = fillCol;
+      ctx.fill();
+      ctx.strokeStyle = borderCol;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Text with arrow
+      let text = String(cellData.text || '').trim();
+      if (cellData.arrow === 'up') text += ' ↑';
+      else if (cellData.arrow === 'down') text += ' ↓';
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 14px "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(text, cellX + cellW / 2, rowY + 30, cellW - 14);
+      cellX += cellW;
+    });
+    ctx.textAlign = 'left';
+  }
+
+  // Bottom Banner / Action Panel
+  const bannerY = startRowY + maxGuesses * (rowH + rowGap) + 12;
+  const bannerH = 110;
+  roundedRect(ctx, tableX, bannerY, tableW, bannerH, 10);
+
+  if (isFinished) {
+    if (isWin) {
+      ctx.fillStyle = 'rgba(20, 80, 48, 0.85)';
+      ctx.fill();
+      ctx.strokeStyle = '#2de296';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#2de296';
+      ctx.font = '800 22px "Microsoft YaHei", sans-serif';
+      ctx.fillText(`【挑战成功】恭喜猜对！目标实体就是【${scene.targetName || ''}】！`, tableX + 24, bannerY + 38);
+
+      ctx.fillStyle = '#e4f5ee';
+      ctx.font = '15px "Microsoft YaHei", sans-serif';
+      const remaining = maxGuesses - guessCount;
+      const coins = scene.rewardCoins != null ? scene.rewardCoins : remaining * 10;
+      ctx.fillText(`获得奖励：+${coins} 游戏币（10 × ${remaining}次） · 好感度 +5！  发送“.克一把”开启新局`, tableX + 24, bannerY + 76);
+    } else {
+      ctx.fillStyle = 'rgba(75, 20, 24, 0.85)';
+      ctx.fill();
+      ctx.strokeStyle = '#f87171';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#ff8888';
+      ctx.font = '800 22px "Microsoft YaHei", sans-serif';
+      ctx.fillText(`【挑战失败】8次猜测耗尽！正确答案是：【${scene.targetName || ''}】（${scene.targetCategory || ''}）`, tableX + 24, bannerY + 38);
+
+      ctx.fillStyle = '#fce7e7';
+      ctx.font = '15px "Microsoft YaHei", sans-serif';
+      ctx.fillText(`扣除 100 游戏币惩罚 · 好感度 -10。 不要气馁，发送“.克一把”开启新局重新挑战！`, tableX + 24, bannerY + 76);
+    }
+  } else {
+    ctx.fillStyle = 'rgba(12, 22, 20, 0.85)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(46, 204, 140, 0.3)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const remaining = maxGuesses - guessCount;
+    if (scene.pendingChoices && scene.pendingChoices.length > 0) {
+      if (scene.pendingChoices.length === 1) {
+        ctx.fillStyle = '#f59e0b';
+        ctx.font = '700 18px "Microsoft YaHei", sans-serif';
+        ctx.fillText(`🤔 匹配建议：你是不是想猜【${scene.pendingChoices[0]}】？（不扣除猜测次数）`, tableX + 24, bannerY + 38, tableW - 48);
+
+        ctx.fillStyle = '#bce6d7';
+        ctx.font = '14px "Microsoft YaHei", sans-serif';
+        ctx.fillText(`回复“.克一把 是”或点击下方按钮确认，或直接输入其它生物名。`, tableX + 24, bannerY + 76);
+      } else {
+        ctx.fillStyle = '#f59e0b';
+        ctx.font = '700 18px "Microsoft YaHei", sans-serif';
+        const choicesSummary = scene.pendingChoices.slice(0, 4).map((c, i) => `${i + 1}.${c}`).join('  ');
+        ctx.fillText(`🔍 检索到多个候选：${choicesSummary}${scene.pendingChoices.length > 4 ? ' 等' : ''}（不扣除次数）`, tableX + 24, bannerY + 38, tableW - 48);
+
+        ctx.fillStyle = '#bce6d7';
+        ctx.font = '14px "Microsoft YaHei", sans-serif';
+        ctx.fillText(`请回复序号（如“.克一把 1”）或点击按钮选择目标生物，亦可直接输入全名。`, tableX + 24, bannerY + 76);
+      }
+    } else {
+      ctx.fillStyle = '#f3f7f5';
+      ctx.font = '700 18px "Microsoft YaHei", sans-serif';
+      ctx.fillText(`剩余 ${remaining} 次猜测机会  ${scene.lastAction ? '· ' + scene.lastAction : ''}`, tableX + 24, bannerY + 38, tableW - 48);
+
+      ctx.fillStyle = '#83bba8';
+      ctx.font = '14px "Microsoft YaHei", sans-serif';
+      ctx.fillText(`发送“.克一把 猜 <生物名称>”继续推导  |  发送“.克一把 放弃”认输揭晓答案`, tableX + 24, bannerY + 76);
+    }
+  }
+
+  // Footer branding
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('骰娘好感度 · 小游戏合集 · 克一把', 1140, 874);
+  ctx.textAlign = 'left';
+}
+
+function drawStoreScene(ctx, view) {
+  const scene = view.storeScene || {};
+  const user = scene.user || {};
+  const models = Array.isArray(scene.models) ? scene.models : [];
+  const promptItem = scene.promptItem || {};
+  const instructions = Array.isArray(scene.instructions) ? scene.instructions : [];
   const baseWidth = 1200;
   const baseHeight = 900;
+  const accent = '#f3c969';
+
+  // 1. Dark atmospheric backdrop overlay
+  ctx.fillStyle = 'rgba(10, 15, 20, 0.92)';
+  ctx.fillRect(0, 0, baseWidth, baseHeight);
+
+  // Radial illumination top
+  const radialTop = ctx.createRadialGradient(600, 0, 50, 600, 0, 500);
+  radialTop.addColorStop(0, 'rgba(243, 201, 105, 0.16)');
+  radialTop.addColorStop(1, 'rgba(243, 201, 105, 0)');
+  ctx.fillStyle = radialTop;
+  ctx.fillRect(0, 0, baseWidth, 500);
+
+  // Radial illumination bottom right
+  const radialBottom = ctx.createRadialGradient(1000, 800, 50, 1000, 800, 450);
+  radialBottom.addColorStop(0, 'rgba(45, 212, 191, 0.10)');
+  radialBottom.addColorStop(1, 'rgba(45, 212, 191, 0)');
+  ctx.fillStyle = radialBottom;
+  ctx.fillRect(0, 400, baseWidth, 500);
+
+  // 2. Outer boundary frames
+  roundedRect(ctx, 36, 24, 1128, 852, 16);
+  ctx.strokeStyle = 'rgba(243, 201, 105, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  roundedRect(ctx, 42, 30, 1116, 840, 12);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // 3. Header Section (Y: 42 .. 124)
+  ctx.save();
+  ctx.fillStyle = accent;
+  ctx.fillRect(58, 48, 6, 54);
+
+  // Shop Badge Pill
+  roundedRect(ctx, 76, 50, 64, 24, 5);
+  ctx.fillStyle = 'rgba(243, 201, 105, 0.22)';
+  ctx.fill();
+  ctx.strokeStyle = '#f3c969';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#f3c969';
+  ctx.font = '700 12px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('MALL', 108, 67);
+  ctx.textAlign = 'left';
+
+  ctx.fillStyle = '#fff4dc';
+  ctx.font = '800 28px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
+  ctx.fillText('骰娘好感商城 · LogAI 联动专区', 150, 72, 450);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '500 14px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif';
+  ctx.fillText('大模型智能分析 · 额外提示词配额 · 骰娘好感实时加持', 76, 97, 520);
+  ctx.restore();
+
+  // User Assets HUD Capsule (X: 610, Y: 42, W: 532, H: 66)
+  roundedRect(ctx, 610, 42, 532, 66, 12);
+  ctx.fillStyle = 'rgba(20, 29, 38, 0.90)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(243, 201, 105, 0.40)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // HUD: Player Nickname & Relation Tag
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '700 17px "Microsoft YaHei", sans-serif';
+  ctx.fillText(user.name || '玩家', 626, 68, 120);
+
+  roundedRect(ctx, 626, 76, 68, 22, 6);
+  ctx.fillStyle = 'rgba(244, 114, 182, 0.18)';
+  ctx.fill();
+  ctx.strokeStyle = '#f472b6';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#f472b6';
+  ctx.font = '700 12px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(user.relationName || '普通', 660, 92);
+  ctx.textAlign = 'left';
+
+  // HUD: Coins
+  drawCoinIcon(ctx, 778, 75, 32);
+  ctx.fillStyle = '#f3c969';
+  ctx.font = '700 20px "Microsoft YaHei", sans-serif';
+  ctx.fillText(Number(user.coins || 0).toLocaleString(), 800, 77, 120);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '500 12px "Microsoft YaHei", sans-serif';
+  ctx.fillText('游戏币', 800, 93);
+
+  // HUD: Affection
+  drawHeartIcon(ctx, 946, 62, 26, '#fb7185');
+  ctx.fillStyle = '#fb7185';
+  ctx.font = '700 20px "Microsoft YaHei", sans-serif';
+  ctx.fillText(String(user.affection || 0), 980, 77, 120);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '500 12px "Microsoft YaHei", sans-serif';
+  ctx.fillText('当前好感', 980, 93);
+
+  // Horizontal separator line
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(58, 124);
+  ctx.lineTo(1142, 124);
+  ctx.stroke();
+
+  // 4. Main Body: Left Models Showcase (W: 736) & Right Featured Prompt (W: 332)
+  const leftX = 58;
+  const leftY = 138;
+  const leftW = 736;
+  const leftH = 572;
+
+  // Left Section Header
+  roundedRect(ctx, leftX, leftY, leftW, 36, 6);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+  ctx.fill();
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '700 16px "Microsoft YaHei", sans-serif';
+  const page = scene.page || view.storePage || 1;
+  const totalPages = scene.totalPages || view.storeTotalPages || 1;
+  const totalModels = scene.totalModels != null ? scene.totalModels : models.length;
+  const pageTag = totalPages > 1 ? ` (第 ${page}/${totalPages} 页 · 共 ${totalModels} 款)` : (totalModels > 0 ? ` (共 ${totalModels} 款)` : '');
+  ctx.fillText(`◆ 大模型调用专区${pageTag}`, leftX + 14, leftY + 24);
+
+  // Right pill badge on left section header
+  roundedRect(ctx, leftX + leftW - 138, leftY + 6, 126, 24, 6);
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.15)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.4)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = '600 12px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('按次选购 · 附带代号', leftX + leftW - 75, leftY + 22);
+  ctx.textAlign = 'left';
+
+  // Grid of models
+  const gridY = leftY + 48;
+  const gridW = leftW;
+  const pageSize = 6;
+  const startIndex = (page - 1) * pageSize;
+  const displayModels = models.length > 6 ? models.slice(startIndex, startIndex + pageSize) : models;
+
+  if (displayModels.length === 0) {
+    roundedRect(ctx, leftX, gridY, gridW, 160, 10);
+    ctx.fillStyle = 'rgba(20, 26, 32, 0.6)';
+    ctx.fill();
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '16px "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('暂无在售大模型，可联系骰主通过 .yan 模型 添加', leftX + gridW / 2, gridY + 85);
+    ctx.textAlign = 'left';
+  } else {
+    const cols = 2;
+    const colGap = 16;
+    const cardW = Math.floor((gridW - colGap) / 2);
+    const rows = Math.min(3, Math.ceil(displayModels.length / cols));
+    const cardH = rows <= 2 ? 160 : 110;
+    const rowGap = rows <= 2 ? 18 : 12;
+
+    displayModels.forEach((m, idx) => {
+      const c = idx % cols;
+      const r = Math.floor(idx / cols);
+      const cx = leftX + c * (cardW + colGap);
+      const cy = gridY + r * (cardH + rowGap);
+      const isOwned = (m.owned || 0) > 0;
+
+      // Card Background
+      roundedRect(ctx, cx, cy, cardW, cardH, 10);
+      ctx.fillStyle = isOwned ? 'rgba(22, 34, 42, 0.94)' : 'rgba(18, 24, 30, 0.88)';
+      ctx.fill();
+      ctx.strokeStyle = isOwned ? 'rgba(45, 212, 191, 0.55)' : 'rgba(255, 255, 255, 0.12)';
+      ctx.lineWidth = isOwned ? 1.5 : 1;
+      ctx.stroke();
+
+      // Model Name
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 18px "Microsoft YaHei", sans-serif';
+      const cardIdx = m.index != null ? m.index : (startIndex + idx + 1);
+      const modelTitle = `${cardIdx}. ${m.modelName}`;
+      ctx.fillText(modelTitle, cx + 16, cy + 32, cardW - 130);
+
+      // Code Pill Badge
+      const codeText = `[${m.code}]`;
+      const badgeW = Math.max(76, ctx.measureText(codeText).width + 16);
+      roundedRect(ctx, cx + cardW - badgeW - 14, cy + 14, badgeW, 24, 6);
+      ctx.fillStyle = isOwned ? 'rgba(45, 212, 191, 0.2)' : 'rgba(56, 189, 248, 0.15)';
+      ctx.fill();
+      ctx.strokeStyle = isOwned ? '#2dd4bf' : '#38bdf8';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = isOwned ? '#2dd4bf' : '#38bdf8';
+      ctx.font = '700 12px "Consolas", "Courier New", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(codeText, cx + cardW - 14 - badgeW / 2, cy + 30);
+      ctx.textAlign = 'left';
+
+      // Price & Affection
+      const midY = rows <= 2 ? cy + 68 : cy + 58;
+      drawCoinIcon(ctx, cx + 24, midY, 20);
+      ctx.fillStyle = '#f3c969';
+      ctx.font = '700 16px "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${m.price} 币/次`, cx + 40, midY + 5, 100);
+
+      drawHeartIcon(ctx, cx + 158, midY - 10, 20, '#fb7185');
+      ctx.fillStyle = '#fb7185';
+      ctx.font = '700 15px "Microsoft YaHei", sans-serif';
+      ctx.fillText(`+${m.affection} 好感`, cx + 184, midY + 5, 100);
+
+      // Bottom: Ownership & buy guide
+      if (rows <= 2) {
+        roundedRect(ctx, cx + 14, cy + 96, cardW - 28, 48, 8);
+        ctx.fillStyle = isOwned ? 'rgba(45, 212, 191, 0.12)' : 'rgba(255, 255, 255, 0.04)';
+        ctx.fill();
+        ctx.strokeStyle = isOwned ? 'rgba(45, 212, 191, 0.3)' : 'rgba(255, 255, 255, 0.08)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = isOwned ? '#2dd4bf' : '#94a3b8';
+        ctx.font = isOwned ? '700 15px "Microsoft YaHei", sans-serif' : '500 14px "Microsoft YaHei", sans-serif';
+        ctx.fillText(isOwned ? `★ 已持有: ${m.owned} 次` : '○ 暂未持有', cx + 26, cy + 125);
+
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '13px "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillText(`.yan 购买 ${m.code}`, cx + cardW - 26, cy + 125);
+        ctx.textAlign = 'left';
+      } else {
+        ctx.fillStyle = isOwned ? '#2dd4bf' : '#94a3b8';
+        ctx.font = '700 14px "Microsoft YaHei", sans-serif';
+        ctx.fillText(isOwned ? `★ 已持: ${m.owned} 次` : '○ 未持有', cx + 16, cy + 92);
+
+        ctx.fillStyle = '#64748b';
+        ctx.font = '12px "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillText(`.yan 购买 ${m.code}`, cx + cardW - 16, cy + 92);
+        ctx.textAlign = 'left';
+      }
+    });
+
+    if (totalPages > 1) {
+      const navY = leftY + leftH - 46;
+      roundedRect(ctx, leftX, navY, leftW, 40, 8);
+      ctx.fillStyle = 'rgba(20, 26, 32, 0.72)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(243, 201, 105, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f3c969';
+      ctx.font = '700 13px "Microsoft YaHei", sans-serif';
+      ctx.fillText(`第 ${page} / ${totalPages} 页  ·  共 ${totalModels} 款大模型在售`, leftX + 16, navY + 25);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '12px "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'right';
+      const navCmds = [];
+      if (page > 1) navCmds.push(`.yan 商店 ${page - 1}`);
+      if (page < totalPages) navCmds.push(`.yan 商店 ${page + 1}`);
+      ctx.fillText(`翻页指令: ${navCmds.join(' 或 ')}`, leftX + leftW - 16, navY + 25);
+      ctx.textAlign = 'left';
+    } else if (displayModels.length <= 4) {
+      const hintY = gridY + 2 * (cardH + rowGap) + 10;
+      if (hintY + 44 <= leftY + leftH) {
+        roundedRect(ctx, leftX, hintY, leftW, 44, 8);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '13px "Microsoft YaHei", sans-serif';
+        ctx.fillText('※ 支持自由扩展：骰主可发送 .yan 模型 添加 <代号> <模型名> <单价> <好感> 上架更多大模型', leftX + 16, hintY + 27);
+      }
+    }
+  }
+
+  // --- Right Section: Featured Prompt Quota Card (W: 332, H: 572) ---
+  const rightX = 810;
+  const rightY = 138;
+  const rightW = 332;
+  const rightH = 572;
+
+  roundedRect(ctx, rightX, rightY, rightW, rightH, 14);
+  const promptGradient = ctx.createLinearGradient(rightX, rightY, rightX, rightY + rightH);
+  promptGradient.addColorStop(0, 'rgba(30, 24, 48, 0.94)');
+  promptGradient.addColorStop(1, 'rgba(18, 22, 34, 0.94)');
+  ctx.fillStyle = promptGradient;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(217, 167, 255, 0.55)';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+
+  // Top Special Banner
+  roundedRect(ctx, rightX + 16, rightY + 16, rightW - 32, 34, 6);
+  ctx.fillStyle = 'rgba(168, 85, 247, 0.22)';
+  ctx.fill();
+  ctx.strokeStyle = '#c084fc';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#e9d5ff';
+  ctx.font = '700 14px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('★ 独家特权 · LogAI 突破每日限制', rightX + rightW / 2, rightY + 38);
+  ctx.textAlign = 'left';
+
+  // Title & Code Tag
+  ctx.fillStyle = '#fde047';
+  ctx.font = '800 22px "Microsoft YaHei", sans-serif';
+  ctx.fillText(promptItem.name || '额外编写配置提示词', rightX + 20, rightY + 84, rightW - 40);
+
+  roundedRect(ctx, rightX + 20, rightY + 98, 108, 24, 6);
+  ctx.fillStyle = 'rgba(253, 224, 71, 0.18)';
+  ctx.fill();
+  ctx.strokeStyle = '#fde047';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#fde047';
+  ctx.font = '700 13px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('[代号: 提示词]', rightX + 74, rightY + 115);
+  ctx.textAlign = 'left';
+
+  // Description Card
+  roundedRect(ctx, rightX + 16, rightY + 136, rightW - 32, 134, 8);
+  ctx.fillStyle = 'rgba(10, 14, 22, 0.72)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '14px "Microsoft YaHei", sans-serif';
+  const descLines = [
+    '【特权说明】',
+    'LogAI 每日默认仅限创建 1 个自定义',
+    '提示词配置。购买本商品可在当日',
+    '额外编写更多配置，超出后自动扣除！'
+  ];
+  descLines.forEach((line, lIdx) => {
+    ctx.fillText(line, rightX + 28, rightY + 164 + lIdx * 25, rightW - 56);
+  });
+
+  // Price & Affection Panel
+  roundedRect(ctx, rightX + 16, rightY + 284, rightW - 32, 86, 8);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+  ctx.fill();
+
+  drawCoinIcon(ctx, rightX + 38, rightY + 316, 26);
+  ctx.fillStyle = '#f3c969';
+  ctx.font = '700 18px "Microsoft YaHei", sans-serif';
+  ctx.fillText(`${promptItem.price} 游戏币 / 次`, rightX + 58, rightY + 322);
+
+  drawHeartIcon(ctx, rightX + 26, rightY + 338, 24, '#fb7185');
+  ctx.fillStyle = '#fb7185';
+  ctx.font = '700 16px "Microsoft YaHei", sans-serif';
+  ctx.fillText(`+${promptItem.affection} 好感加持 / 次`, rightX + 58, rightY + 356);
+
+  // Big Current Inventory Status (Dual font: Georgia for number, YaHei for Chinese unit)
+  const isPromptOwned = (promptItem.owned || 0) > 0;
+  roundedRect(ctx, rightX + 16, rightY + 384, rightW - 32, 100, 10);
+  ctx.fillStyle = isPromptOwned ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.04)';
+  ctx.fill();
+  ctx.strokeStyle = isPromptOwned ? 'rgba(56, 189, 248, 0.45)' : 'rgba(255, 255, 255, 0.1)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 13px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('当前拥有额外配额', rightX + rightW / 2, rightY + 412);
+
+  const countStr = String(promptItem.owned || 0);
+  ctx.font = '800 40px Georgia, serif';
+  const numWidth = ctx.measureText(countStr).width;
+  ctx.font = '700 20px "Microsoft YaHei", sans-serif';
+  const unitWidth = ctx.measureText(' 次').width;
+  const totalCountWidth = numWidth + unitWidth;
+  const startNumX = rightX + (rightW - totalCountWidth) / 2;
+
+  ctx.textAlign = 'left';
+  ctx.font = '800 40px Georgia, serif';
+  ctx.fillStyle = isPromptOwned ? '#38bdf8' : '#e2e8f0';
+  ctx.fillText(countStr, startNumX, rightY + 458);
+
+  ctx.font = '700 20px "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = isPromptOwned ? '#93c5fd' : '#94a3b8';
+  ctx.fillText(' 次', startNumX + numWidth, rightY + 458);
+
+  // Action Button Guide
+  roundedRect(ctx, rightX + 16, rightY + 498, rightW - 32, 48, 8);
+  ctx.fillStyle = 'rgba(243, 201, 105, 0.18)';
+  ctx.fill();
+  ctx.strokeStyle = '#f3c969';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  const btnText = '.yan 购买 提示词 [数量]';
+  ctx.font = '700 15px "Microsoft YaHei", sans-serif';
+  const textWidth = ctx.measureText(btnText).width;
+  const iconSpacing = 12;
+  const btnTotalW = 9 + iconSpacing + textWidth;
+  const btnStartX = rightX + (rightW - btnTotalW) / 2;
+  const btnCenterY = rightY + 522;
+
+  ctx.beginPath();
+  ctx.moveTo(btnStartX, btnCenterY - 6);
+  ctx.lineTo(btnStartX + 9, btnCenterY);
+  ctx.lineTo(btnStartX, btnCenterY + 6);
+  ctx.closePath();
+  ctx.fillStyle = '#fef08a';
+  ctx.fill();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fef08a';
+  ctx.fillText(btnText, btnStartX + 9 + iconSpacing, rightY + 528);
+
+  // 5. Bottom Instructions Bar (Y: 726 .. 852, H: 126)
+  const botX = 58;
+  const botY = 726;
+  const botW = 1084;
+  const botH = 126;
+
+  roundedRect(ctx, botX, botY, botW, botH, 12);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.90)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(243, 201, 105, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#f3c969';
+  ctx.font = '700 17px "Microsoft YaHei", sans-serif';
+  ctx.fillText('◆ 选购与使用指南', botX + 20, botY + 30);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '500 14px "Microsoft YaHei", sans-serif';
+  const insLines = instructions.length ? instructions : [
+    '• 选购指令: 发送 .yan 购买 <代号|提示词> [数量]  (亦支持快捷指令 .购买，如: .yan 购买 deepseek 3)',
+    '• 智能调用: 在 LogAI 战报分析或角色扮演时附带代号即可自动切换 (如: .logai deepseek <链接>)',
+    '• 好感加持: 每次购买大模型或提示词均可实时获得骰娘好感加持，好感越高关系越亲密！'
+  ];
+  insLines.slice(0, 3).forEach((line, lIdx) => {
+    ctx.fillText(line, botX + 24, botY + 58 + lIdx * 24, botW - 48);
+  });
+
+  // Footer branding
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('骰娘好感度 · 小游戏合集 · 商城专区', 1140, 874);
+  ctx.textAlign = 'left';
+}
+
+// -------------------- 农场·牧场·楼市模拟经营场景绘制系统 --------------------
+const CROPS_DEF = [
+  { id: 'wheat', name: '小麦', seedPrice: 15, growMinutes: 15, baseYield: 4, productName: '优质小麦', baseProductPrice: 6 },
+  { id: 'radish', name: '白萝卜', seedPrice: 25, growMinutes: 20, baseYield: 3, productName: '脆嫩白萝卜', baseProductPrice: 13 },
+  { id: 'carrot', name: '胡萝卜', seedPrice: 35, growMinutes: 30, baseYield: 4, productName: '甜心胡萝卜', baseProductPrice: 14 },
+  { id: 'cabbage', name: '大白菜', seedPrice: 50, growMinutes: 45, baseYield: 3, productName: '青翠大白菜', baseProductPrice: 26 },
+  { id: 'corn', name: '玉米', seedPrice: 70, growMinutes: 60, baseYield: 4, productName: '金黄甜玉米', baseProductPrice: 28 },
+  { id: 'tomato', name: '番茄', seedPrice: 90, growMinutes: 75, baseYield: 5, productName: '沙瓤红番茄', baseProductPrice: 29 },
+  { id: 'potato', name: '土豆', seedPrice: 120, growMinutes: 90, baseYield: 6, productName: '沙面大土豆', baseProductPrice: 32 },
+  { id: 'eggplant', name: '茄子', seedPrice: 150, growMinutes: 120, baseYield: 4, productName: '紫光长茄', baseProductPrice: 60 },
+  { id: 'strawberry', name: '草莓', seedPrice: 180, growMinutes: 150, baseYield: 5, productName: '红颜草莓', baseProductPrice: 58 },
+  { id: 'watermelon', name: '西瓜', seedPrice: 220, growMinutes: 180, baseYield: 3, productName: '麒麟大西瓜', baseProductPrice: 118 },
+  { id: 'chili', name: '辣椒', seedPrice: 250, growMinutes: 210, baseYield: 6, productName: '朝天火辣椒', baseProductPrice: 66 },
+  { id: 'pumpkin', name: '南瓜', seedPrice: 280, growMinutes: 240, baseYield: 4, productName: '金丝蜜南瓜', baseProductPrice: 110 },
+  { id: 'grape', name: '葡萄', seedPrice: 320, growMinutes: 270, baseYield: 5, productName: '巨峰黑葡萄', baseProductPrice: 102 },
+  { id: 'apple', name: '苹果', seedPrice: 350, growMinutes: 300, baseYield: 4, productName: '红富士苹果', baseProductPrice: 140 },
+  { id: 'peach', name: '水蜜桃', seedPrice: 380, growMinutes: 360, baseYield: 4, productName: '甜汁水蜜桃', baseProductPrice: 155 },
+  { id: 'blueberry', name: '蓝莓', seedPrice: 410, growMinutes: 420, baseYield: 6, productName: '高地有机蓝莓', baseProductPrice: 110 },
+  { id: 'melon', name: '哈密瓜', seedPrice: 440, growMinutes: 480, baseYield: 3, productName: '西域哈密瓜', baseProductPrice: 235 },
+  { id: 'cherry', name: '车厘子', seedPrice: 470, growMinutes: 540, baseYield: 5, productName: '顶级车厘子', baseProductPrice: 152 },
+  { id: 'durian', name: '榴莲', seedPrice: 490, growMinutes: 600, baseYield: 3, productName: '猫山王榴莲', baseProductPrice: 265 },
+  { id: 'ginseng', name: '人参果', seedPrice: 500, growMinutes: 720, baseYield: 2, productName: '万寿人参果', baseProductPrice: 410 }
+];
+
+const ANIMALS_DEF = [
+  { id: 'chicken', name: '芦花鸡', cubPrice: 30, growMinutes: 30, baseYield: 4, productName: '优质土鸡蛋', baseProductPrice: 12 },
+  { id: 'duck', name: '白羽鸭', cubPrice: 50, growMinutes: 45, baseYield: 4, productName: '红心咸鸭蛋', baseProductPrice: 20 },
+  { id: 'goose', name: '大白鹅', cubPrice: 80, growMinutes: 60, baseYield: 3, productName: '极品天然鹅绒', baseProductPrice: 44 },
+  { id: 'rabbit', name: '长毛兔', cubPrice: 120, growMinutes: 90, baseYield: 4, productName: '雪白安哥拉兔毛', baseProductPrice: 48 },
+  { id: 'goat', name: '奶山羊', cubPrice: 180, growMinutes: 120, baseYield: 5, productName: '浓香鲜羊奶', baseProductPrice: 58 },
+  { id: 'dairy_cow', name: '荷斯坦奶牛', cubPrice: 260, growMinutes: 180, baseYield: 5, productName: '纯正高钙鲜牛奶', baseProductPrice: 85 },
+  { id: 'pig', name: '杜洛克黑猪', cubPrice: 340, growMinutes: 240, baseYield: 4, productName: '特级黑猪五花', baseProductPrice: 135 },
+  { id: 'sheep', name: '美丽诺绵羊', cubPrice: 420, growMinutes: 300, baseYield: 5, productName: '澳洲细羊毛', baseProductPrice: 135 },
+  { id: 'beef_cattle', name: '安格斯肉牛', cubPrice: 500, growMinutes: 360, baseYield: 4, productName: '雪花牛排肉', baseProductPrice: 200 },
+  { id: 'deer', name: '梅花鹿', cubPrice: 580, growMinutes: 420, baseYield: 3, productName: '珍品滋补鹿茸', baseProductPrice: 310 },
+  { id: 'alpaca', name: '羊驼', cubPrice: 650, growMinutes: 480, baseYield: 4, productName: '秘鲁软黄金羊驼毛', baseProductPrice: 260 },
+  { id: 'ostrich', name: '鸵鸟', cubPrice: 720, growMinutes: 540, baseYield: 3, productName: '巨大天然鸵鸟蛋', baseProductPrice: 390 },
+  { id: 'horse', name: '汗血宝马', cubPrice: 780, growMinutes: 600, baseYield: 2, productName: '纯血骏马马蹄铁', baseProductPrice: 630 },
+  { id: 'yak', name: '高原牦牛', cubPrice: 840, growMinutes: 720, baseYield: 4, productName: '高原纯正牦牛奶酪', baseProductPrice: 340 },
+  { id: 'bee', name: '蜜蜂蜂后', cubPrice: 880, growMinutes: 840, baseYield: 5, productName: '天然百花纯蜂王浆', baseProductPrice: 290 },
+  { id: 'musk_deer', name: '麝香鹿', cubPrice: 920, growMinutes: 960, baseYield: 2, productName: '极品天然麝香', baseProductPrice: 760 },
+  { id: 'camel', name: '双峰骆驼', cubPrice: 950, growMinutes: 1080, baseYield: 4, productName: '丝路珍贵驼奶粉', baseProductPrice: 400 },
+  { id: 'truffle_pig', name: '黑松露猎猪', cubPrice: 970, growMinutes: 1200, baseYield: 3, productName: '野生黑松露菌', baseProductPrice: 560 },
+  { id: 'snow_fox', name: '极地雪狐', cubPrice: 990, growMinutes: 1320, baseYield: 3, productName: '极地雪狐冰晶绒', baseProductPrice: 580 },
+  { id: 'dream_canary', name: '梦境金丝雀', cubPrice: 1000, growMinutes: 1440, baseYield: 2, productName: '晨曦梦幻金羽', baseProductPrice: 890 }
+];
+
+const BUILDINGS_DEF = [
+  { id: 'apt', name: '单身公寓', basePrice: 600, baseRentPerHour: 5, upgradeCost: 216, upgradeRentPerHour: 3, maxStars: 5 },
+  { id: 'shop', name: '便利超市', basePrice: 1200, baseRentPerHour: 10, upgradeCost: 432, upgradeRentPerHour: 6, maxStars: 5 },
+  { id: 'office', name: '商务写字楼', basePrice: 2400, baseRentPerHour: 20, upgradeCost: 864, upgradeRentPerHour: 12, maxStars: 5 },
+  { id: 'villa', name: '度假别墅', basePrice: 4800, baseRentPerHour: 40, upgradeCost: 1728, upgradeRentPerHour: 24, maxStars: 5 },
+  { id: 'finance', name: '金融中心', basePrice: 9600, baseRentPerHour: 80, upgradeCost: 3456, upgradeRentPerHour: 48, maxStars: 5 },
+  { id: 'landmark', name: '赛博穹顶地标', basePrice: 18000, baseRentPerHour: 150, upgradeCost: 6480, upgradeRentPerHour: 90, maxStars: 5 }
+];
+
+const SECURITY_DEF = [
+  { level: 1, name: '巡逻老保安', hireCost: 60, charges: 10, catchRate: 0.15, fineMult: 0.20 },
+  { level: 2, name: '恶霸猎犬', hireCost: 150, charges: 10, catchRate: 0.20, fineMult: 0.30 },
+  { level: 3, name: '特卫高压电网', hireCost: 320, charges: 10, catchRate: 0.26, fineMult: 0.40 },
+  { level: 4, name: '专业武装安保团', hireCost: 600, charges: 10, catchRate: 0.32, fineMult: 0.50 },
+  { level: 5, name: '重装战术防御机甲', hireCost: 1000, charges: 10, catchRate: 0.40, fineMult: 0.60 },
+  { level: 6, name: '纳米自律防卫蜂群', hireCost: 1600, charges: 10, catchRate: 0.48, fineMult: 0.75 },
+  { level: 7, name: '天基轨道防御矩阵', hireCost: 2400, charges: 10, catchRate: 0.58, fineMult: 0.90 },
+  { level: 8, name: '因果律禁闭防御结界', hireCost: 3500, charges: 10, catchRate: 0.70, fineMult: 1.10 }
+];
+
+const CROP_ICONS = {
+  wheat: '🌾', radish: '🥕', carrot: '🥕', cabbage: '🥬', corn: '🌽',
+  tomato: '🍅', potato: '🥔', eggplant: '🍆', strawberry: '🍓', watermelon: '🍉',
+  chili: '🌶️', pumpkin: '🎃', grape: '🍇', apple: '🍎', peach: '🍑',
+  blueberry: '🫐', melon: '🍈', cherry: '🍒', durian: '🍈', ginseng: '✨'
+};
+
+const ANIMAL_ICONS = {
+  chicken: '🐔', duck: '🦆', goose: '🪿', rabbit: '🐰', goat: '🐐',
+  dairy_cow: '🐄', pig: '🐖', sheep: '🐑', beef_cattle: '🐂', deer: '🦌',
+  alpaca: '🦙', ostrich: '🦤', horse: '🐎', yak: '🐃', bee: '🐝',
+  musk_deer: '🦌', camel: '🐪', truffle_pig: '🐗', snow_fox: '🦊', dream_canary: '🦜'
+};
+
+const BUILDING_ICONS = {
+  apt: '🏠', shop: '🏪', office: '🏢', villa: '🏡', finance: '🏦', landmark: '🏛️'
+};
+
+function drawEstateSceneHeader(ctx, view, accent) {
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.textAlign = 'left';
+  roundedRect(ctx, 36, 24, 1128, 72, 8);
+  ctx.fillStyle = 'rgba(9, 13, 14, 0.86)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = accent;
+  ctx.fillRect(58, 43, 6, 34);
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 31px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(view.title, 82, 64, 650);
+  ctx.fillStyle = '#c8d0cd';
+  ctx.font = '17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(view.subtitle, 82, 86, 760);
+
+  const weather = view.weather || (view.marketScene && view.marketScene.weather) || (view.estateHubScene && view.estateHubScene.weather) || (view.rentalScene && view.rentalScene.weather);
+  ctx.textAlign = 'right';
+  if (weather) {
+    ctx.fillStyle = '#ecc94b';
+    ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`${weather.icon || '🌤️'} ${weather.name || ''} · ${weather.shortCountdown || ''}`, 1136, 54);
+    ctx.fillStyle = accent;
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('ESTATE SIMULATION', 1136, 75);
+  } else {
+    ctx.fillStyle = accent;
+    ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('ESTATE SIMULATION', 1136, 67);
+  }
+  ctx.textAlign = 'left';
+  ctx.restore();
+}
+
+// 1. Estate Hub Scene
+function drawEstateHubScene(ctx, view) {
+  const scene = view.estateHubScene || {};
+  drawEstateSceneHeader(ctx, view, '#9f7aea');
+
+  // Top News Bar
+  roundedRect(ctx, 48, 106, 1104, 76, 8);
+  ctx.fillStyle = 'rgba(20, 16, 30, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(159, 122, 234, 0.45)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`📈 实时物价指数: ${scene.estateIndex || 1.0}x   |   大盘刷新倒计时: ${scene.countdown || '30:00'}   |   现金: ${scene.coins || 0} 游戏币`, 68, 134);
+
+  const newsText = (scene.breakingNews && scene.breakingNews.length > 0)
+    ? scene.breakingNews.join('   |   ')
+    : '当前半小时大盘走势平稳，暂无重大突发消息。输入 .市场 可查看各品类行情。';
+  ctx.fillStyle = '#ecc94b';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🔥【商交所快讯】${newsText}`, 68, 162, 1060);
+
+  // Middle 3 Cards (Farm, Ranch, Estate)
+  const cardW = 354;
+  const cardH = 340;
+  const startY = 196;
+
+  // Farm Card
+  roundedRect(ctx, 48, startY, cardW, cardH, 8);
+  ctx.fillStyle = 'rgba(18, 32, 22, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(72, 187, 120, 0.5)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#48bb78';
+  ctx.fillRect(48, startY, cardW, 5);
+  ctx.fillStyle = '#68d391';
+  ctx.font = '700 22px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🌾 生态农场', 72, startY + 38);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`开垦规模: ${scene.farmPlots || 3}/20 块土地`, 72, startY + 76);
+  ctx.fillText(`成熟作物: ${scene.matureCrops || 0} 块等待收获`, 72, startY + 110);
+  ctx.fillStyle = scene.matureCrops > 0 ? '#ffd700' : '#a0aec0';
+  ctx.fillText(scene.matureCrops > 0 ? '✨ 有已成熟作物，请尽快收获防偷！' : '🌱 农田正常生长中', 72, startY + 144);
+  ctx.fillStyle = '#cbd5e0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('• 20种农作物种子（15~500币）', 72, startY + 220);
+  ctx.fillText('• 收益周期短，支持一键播种', 72, startY + 248);
+  ctx.fillText('• 随时前往商交所高位出售', 72, startY + 276);
+  ctx.fillStyle = '#68d391';
+  ctx.fillText('快捷指令: .农场  |  .农场 收获', 72, startY + 312);
+
+  // Ranch Card
+  roundedRect(ctx, 423, startY, cardW, cardH, 8);
+  ctx.fillStyle = 'rgba(36, 26, 18, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(237, 137, 54, 0.5)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#ed8936';
+  ctx.fillRect(423, startY, cardW, 5);
+  ctx.fillStyle = '#f6ad55';
+  ctx.font = '700 22px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🐑 阳光牧场', 447, startY + 38);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`扩建规模: ${scene.ranchPens || 3}/20 块兽栏`, 447, startY + 76);
+  ctx.fillText(`成熟副产物: ${scene.matureAnimals || 0} 圈待收取`, 447, startY + 110);
+  ctx.fillStyle = scene.matureAnimals > 0 ? '#ffd700' : '#a0aec0';
+  ctx.fillText(scene.matureAnimals > 0 ? '🥛 畜牧副产物成熟，请及时收取！' : '🐾 幼崽健康育肥中', 447, startY + 144);
+  ctx.fillStyle = '#cbd5e0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('• 20种畜牧幼崽（30~1000币）', 447, startY + 220);
+  ctx.fillText('• 单产价值高，波动抗风险强', 447, startY + 248);
+  ctx.fillText('• 利好消息下可达数倍溢价', 447, startY + 276);
+  ctx.fillStyle = '#f6ad55';
+  ctx.fillText('快捷指令: .牧场  |  .牧场 收获', 447, startY + 312);
+
+  // Estate Card
+  roundedRect(ctx, 798, startY, cardW, cardH, 8);
+  ctx.fillStyle = 'rgba(32, 28, 16, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.5)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#ecc94b';
+  ctx.fillRect(798, startY, cardW, 5);
+  ctx.fillStyle = '#f6e05e';
+  ctx.font = '700 22px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🏢 黄金商业楼市', 822, startY + 38);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`已购地皮: ${scene.estatePlots || 1}/20 块`, 822, startY + 76);
+  ctx.fillText(`总时租产出: +${scene.hourlyRent || 0} 币/小时`, 822, startY + 110);
+  ctx.fillStyle = '#ffd700';
+  ctx.fillText(`💵 累积待领租金: ${scene.accruedRent || 0} 游戏币`, 822, startY + 144);
+  ctx.fillStyle = '#cbd5e0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('• 5天收租回本，3天升级增量回本', 822, startY + 220);
+  ctx.fillText('• 大盘暴涨时拆迁套现暴赚', 822, startY + 248);
+  ctx.fillText('• 租金暴露有被盗风险，勤收取', 822, startY + 276);
+  ctx.fillStyle = '#f6e05e';
+  ctx.fillText('快捷指令: .楼市  |  .楼市 收租', 822, startY + 312);
+
+  // Bottom 3 Cards (Security, Warehouse, Recent Logs)
+  const bY = 552;
+  const bH = 300;
+
+  // Security Box
+  roundedRect(ctx, 48, bY, cardW, bH, 8);
+  ctx.fillStyle = 'rgba(32, 16, 18, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 62, 62, 0.5)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#e53e3e';
+  ctx.fillRect(48, bY, cardW, 5);
+  ctx.fillStyle = '#fc8181';
+  ctx.font = '700 20px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🛡️ 庄园安保系统', 72, bY + 36);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`当前安保: ${scene.securityName || '暂无安保'}`, 72, bY + 74);
+  ctx.fillText(`剩余防守次数: ${scene.securityCharges || 0}/10 次`, 72, bY + 106);
+  ctx.fillStyle = '#cbd5e0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('• 8级安保，最高70%抓捕+1.1x罚金', 72, bY + 146);
+  ctx.fillText('• 最高罚金为目标市价的110%', 72, bY + 172);
+  ctx.fillText('• 罚款全额归庄园主所有', 72, bY + 198);
+  ctx.fillStyle = '#fc8181';
+  ctx.fillText('雇佣指令: .安保 雇佣 <1~8>', 72, bY + 240);
+
+  // Warehouse Box
+  roundedRect(ctx, 423, bY, cardW, bH, 8);
+  ctx.fillStyle = 'rgba(16, 28, 32, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(56, 178, 172, 0.5)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#38b2ac';
+  ctx.fillRect(423, bY, cardW, 5);
+  ctx.fillStyle = '#4fd1c5';
+  ctx.font = '700 20px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('📦 庄园仓库资产', 447, bY + 36);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`库存总件数: ${scene.warehouseCount || 0} 件`, 447, bY + 74);
+  ctx.fillText(`大盘清仓估值: ~${scene.warehouseValue || 0} 游戏币`, 447, bY + 106);
+  ctx.fillStyle = '#cbd5e0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('• 收获农产与畜牧品自动入库', 447, bY + 146);
+  ctx.fillText('• 存放在仓库中的物品绝对安全', 447, bY + 172);
+  ctx.fillText('• 30分钟大盘波动高位抛售', 447, bY + 198);
+  ctx.fillStyle = '#4fd1c5';
+  ctx.fillText('清仓指令: .市场 一键出售', 447, bY + 240);
+
+  // Recent Logs Box
+  roundedRect(ctx, 798, bY, cardW, bH, 8);
+  ctx.fillStyle = 'rgba(24, 26, 30, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(160, 174, 192, 0.4)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#a0aec0';
+  ctx.fillRect(798, bY, cardW, 5);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '700 20px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('📜 庄园动态速览', 822, bY + 36);
+
+  const logs = scene.recentLogs || [];
+  if (logs.length === 0) {
+    ctx.fillStyle = '#718096';
+    ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('暂无任何偷窃或防守战报', 822, bY + 90);
+  } else {
+    logs.slice(0, 3).forEach((log, idx) => {
+      ctx.fillStyle = '#cbd5e0';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      const lines = log.length > 25 ? [log.slice(0, 25), log.slice(25, 50)] : [log];
+      lines.forEach((l, li) => {
+        ctx.fillText(l, 822, bY + 76 + idx * 56 + li * 18, 300);
+      });
+    });
+  }
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('完整战报: .庄园 动态', 822, bY + 240);
+
+  // Footer branding
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('骰娘好感度 · 庄园商业帝国 · 输入 .庄园 教程 查看完全攻略', 1140, 876);
+  ctx.textAlign = 'left';
+}
+
+// 2. Farm Scene
+function drawFarmScene(ctx, view) {
+  const scene = view.farmScene || {};
+  drawEstateSceneHeader(ctx, view, '#48bb78');
+
+  // Top stats bar
+  roundedRect(ctx, 48, 106, 1104, 46, 8);
+  ctx.fillStyle = 'rgba(15, 23, 18, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(72, 187, 120, 0.4)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🌾 庄园主: ${scene.name || '玩家'}   已开垦耕地: ${scene.unlockedPlots || 3}/20 块   成熟待收: ${scene.matureCount || 0} 块`, 68, 135);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#f3c969';
+  ctx.fillText(`💰 现金: ${scene.coins || 0} 游戏币`, 1132, 135);
+  ctx.textAlign = 'left';
+
+  // 4 rows x 5 cols grid
+  const plots = scene.plots || [];
+  const startX = 48;
+  const startY = 162;
+  const cardW = 210;
+  const cardH = 160;
+  const gapX = 13.5;
+  const gapY = 12;
+
+  for (let i = 0; i < 20; i++) {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = startX + col * (cardW + gapX);
+    const y = startY + row * (cardH + gapY);
+    const pl = plots[i] || { id: i + 1, status: 'locked', label: '🔒 未开垦' };
+
+    roundedRect(ctx, x, y, cardW, cardH, 8);
+    if (pl.status === 'locked') {
+      ctx.fillStyle = 'rgba(18, 22, 20, 0.75)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+      ctx.font = '700 28px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🔒', x + cardW / 2, y + 65);
+      ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`地块 #${pl.id} 未开垦`, x + cardW / 2, y + 96);
+      if (pl.cost) {
+        ctx.fillStyle = '#f3c969';
+        ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`开垦费: ${pl.cost} 币`, x + cardW / 2, y + 124);
+      }
+      ctx.textAlign = 'left';
+    } else if (pl.status === 'empty') {
+      ctx.fillStyle = 'rgba(30, 42, 28, 0.88)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(72, 187, 120, 0.3)';
+      ctx.stroke();
+
+      ctx.fillStyle = '#48bb78';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`#${pl.id}`, x + 12, y + 24);
+
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '700 24px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🌱', x + cardW / 2, y + 72);
+      ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#c6f6d5';
+      ctx.fillText('肥沃耕地', x + cardW / 2, y + 102);
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#a0aec0';
+      ctx.fillText('空闲中 · 可播种', x + cardW / 2, y + 128);
+      ctx.textAlign = 'left';
+    } else if (pl.status === 'mature') {
+      ctx.fillStyle = 'rgba(38, 55, 20, 0.95)';
+      ctx.fill();
+      ctx.strokeStyle = '#f3c969';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+
+      ctx.fillStyle = '#ffd700';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`#${pl.id}`, x + 12, y + 24);
+      ctx.textAlign = 'right';
+      ctx.fillText('✨ 已成熟', x + cardW - 12, y + 24);
+      ctx.textAlign = 'left';
+
+      ctx.fillStyle = '#fff';
+      ctx.font = '700 19px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(pl.cropName || '作物', x + cardW / 2, y + 68);
+
+      ctx.fillStyle = '#ffd700';
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`待收获: ${pl.remaining}/${pl.yield} 份`, x + cardW / 2, y + 98);
+
+      if (pl.stolen > 0) {
+        ctx.fillStyle = '#e53e3e';
+        ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`被偷: ${pl.stolen} (保底50%)`, x + cardW / 2, y + 124);
+      } else {
+        ctx.fillStyle = '#68d391';
+        ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText('完好无损 · 尽快入库', x + cardW / 2, y + 124);
+      }
+      ctx.textAlign = 'left';
+    } else if (pl.status === 'growing') {
+      ctx.fillStyle = 'rgba(22, 45, 30, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(72, 187, 120, 0.6)';
+      ctx.stroke();
+
+      ctx.fillStyle = '#68d391';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`#${pl.id}`, x + 12, y + 24);
+      ctx.textAlign = 'right';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('🌱 生长中', x + cardW - 12, y + 24);
+      ctx.textAlign = 'left';
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(pl.cropName || '作物', x + cardW / 2, y + 66);
+
+      ctx.fillStyle = '#81e6d9';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`倒计时: ${pl.countdown}`, x + cardW / 2, y + 94);
+
+      // Progress bar
+      const barW = 160;
+      const barH = 8;
+      const barX = x + (cardW - barW) / 2;
+      const barY = y + 114;
+      roundedRect(ctx, barX, barY, barW, barH, 4);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.fill();
+      const pW = Math.max(4, Math.floor(barW * (pl.progress || 0.1)));
+      roundedRect(ctx, barX, barY, pW, barH, 4);
+      ctx.fillStyle = '#48bb78';
+      ctx.fill();
+      ctx.textAlign = 'left';
+    }
+  }
+
+  // Footer branding
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('骰娘好感度 · 生态农场 · 输入 .农场 收获 一键收获全部成熟作物', 1140, 876);
+  ctx.textAlign = 'left';
+}
+
+// 3. Ranch Scene
+function drawRanchScene(ctx, view) {
+  const scene = view.ranchScene || {};
+  drawEstateSceneHeader(ctx, view, '#ed8936');
+
+  // Top stats bar
+  roundedRect(ctx, 48, 106, 1104, 46, 8);
+  ctx.fillStyle = 'rgba(28, 20, 14, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(237, 137, 54, 0.4)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🐑 庄园主: ${scene.name || '玩家'}   已扩建兽栏: ${scene.unlockedPens || 3}/20 圈   成熟副产物: ${scene.matureCount || 0} 圈`, 68, 135);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#f3c969';
+  ctx.fillText(`💰 现金: ${scene.coins || 0} 游戏币`, 1132, 135);
+  ctx.textAlign = 'left';
+
+  const pens = scene.pens || [];
+  const startX = 48;
+  const startY = 162;
+  const cardW = 210;
+  const cardH = 160;
+  const gapX = 13.5;
+  const gapY = 12;
+
+  for (let i = 0; i < 20; i++) {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = startX + col * (cardW + gapX);
+    const y = startY + row * (cardH + gapY);
+    const pn = pens[i] || { id: i + 1, status: 'locked', label: '🔒 未扩建' };
+
+    roundedRect(ctx, x, y, cardW, cardH, 8);
+    if (pn.status === 'locked') {
+      ctx.fillStyle = 'rgba(24, 18, 16, 0.75)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+      ctx.font = '700 28px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🔒', x + cardW / 2, y + 65);
+      ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`兽栏 #${pn.id} 未扩建`, x + cardW / 2, y + 96);
+      if (pn.cost) {
+        ctx.fillStyle = '#f3c969';
+        ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`扩建费: ${pn.cost} 币`, x + cardW / 2, y + 124);
+      }
+      ctx.textAlign = 'left';
+    } else if (pn.status === 'empty') {
+      ctx.fillStyle = 'rgba(42, 30, 22, 0.88)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(237, 137, 54, 0.3)';
+      ctx.stroke();
+
+      ctx.fillStyle = '#ed8936';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`#${pn.id}`, x + 12, y + 24);
+
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '700 24px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🐾', x + cardW / 2, y + 72);
+      ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#feebc8';
+      ctx.fillText('阳光兽栏', x + cardW / 2, y + 102);
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#a0aec0';
+      ctx.fillText('空闲中 · 可养殖幼崽', x + cardW / 2, y + 128);
+      ctx.textAlign = 'left';
+    } else if (pn.status === 'mature') {
+      ctx.fillStyle = 'rgba(55, 36, 18, 0.95)';
+      ctx.fill();
+      ctx.strokeStyle = '#f6ad55';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+
+      ctx.fillStyle = '#ffd700';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`#${pn.id}`, x + 12, y + 24);
+      ctx.textAlign = 'right';
+      ctx.fillText('🥛 可收取', x + cardW - 12, y + 24);
+      ctx.textAlign = 'left';
+
+      ctx.fillStyle = '#fff';
+      ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(pn.animalName || '动物', x + cardW / 2, y + 64);
+
+      ctx.fillStyle = '#f6ad55';
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`产出: ${pn.productName || '副产物'}`, x + cardW / 2, y + 92);
+
+      ctx.fillStyle = '#ffd700';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`待收: ${pn.remaining}/${pn.yield} 份`, x + cardW / 2, y + 118);
+      if (pn.stolen > 0) {
+        ctx.fillStyle = '#e53e3e';
+        ctx.fillText(` (被偷${pn.stolen})`, x + cardW / 2 + 50, y + 118);
+      }
+      ctx.textAlign = 'left';
+    } else if (pn.status === 'growing') {
+      ctx.fillStyle = 'rgba(38, 26, 20, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(237, 137, 54, 0.6)';
+      ctx.stroke();
+
+      ctx.fillStyle = '#f6ad55';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`#${pn.id}`, x + 12, y + 24);
+      ctx.textAlign = 'right';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('🐾 育肥中', x + cardW - 12, y + 24);
+      ctx.textAlign = 'left';
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(pn.animalName || '动物', x + cardW / 2, y + 66);
+
+      ctx.fillStyle = '#fbd38d';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`倒计时: ${pn.countdown}`, x + cardW / 2, y + 94);
+
+      const barW = 160;
+      const barH = 8;
+      const barX = x + (cardW - barW) / 2;
+      const barY = y + 114;
+      roundedRect(ctx, barX, barY, barW, barH, 4);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+      ctx.fill();
+      const pW = Math.max(4, Math.floor(barW * (pn.progress || 0.1)));
+      roundedRect(ctx, barX, barY, pW, barH, 4);
+      ctx.fillStyle = '#ed8936';
+      ctx.fill();
+      ctx.textAlign = 'left';
+    }
+  }
+
+  // Footer branding
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('骰娘好感度 · 阳光牧场 · 输入 .牧场 收获 一键收取全部副产物', 1140, 876);
+  ctx.textAlign = 'left';
+}
+
+// 4. Estate Scene
+function drawEstateScene(ctx, view) {
+  const scene = view.estateScene || {};
+  drawEstateSceneHeader(ctx, view, '#ecc94b');
+
+  // Top stats bar
+  roundedRect(ctx, 48, 106, 1104, 46, 8);
+  ctx.fillStyle = 'rgba(26, 22, 14, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.4)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🏢 名下地皮: ${scene.unlockedPlots || 1}/20 块   总时租: +${scene.totalHourlyRent || 0}/h   待领租金: ${scene.totalAccruedRent || 0} 币   拆迁总估值: ~${scene.totalDemoValue || 0} 币`, 68, 135);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#f3c969';
+  ctx.fillText(`指数: ${scene.estateIndex || 1.0}x | 现金: ${scene.coins || 0} 币`, 1132, 135);
+  ctx.textAlign = 'left';
+
+  const plots = scene.plots || [];
+  const startX = 48;
+  const startY = 162;
+  const cardW = 210;
+  const cardH = 160;
+  const gapX = 13.5;
+  const gapY = 12;
+
+  for (let i = 0; i < 20; i++) {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = startX + col * (cardW + gapX);
+    const y = startY + row * (cardH + gapY);
+    const ep = plots[i] || { id: i + 1, status: 'locked', label: '🔒 未购置' };
+
+    roundedRect(ctx, x, y, cardW, cardH, 8);
+    if (ep.status === 'locked') {
+      ctx.fillStyle = 'rgba(22, 20, 16, 0.75)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+      ctx.font = '700 28px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🔒', x + cardW / 2, y + 65);
+      ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`地块 #${ep.id} 未购置`, x + cardW / 2, y + 96);
+      if (ep.cost) {
+        ctx.fillStyle = '#f3c969';
+        ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`购地费: ${ep.cost} 币`, x + cardW / 2, y + 124);
+      }
+      ctx.textAlign = 'left';
+    } else if (ep.status === 'empty') {
+      ctx.fillStyle = 'rgba(36, 32, 20, 0.88)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(236, 201, 75, 0.3)';
+      ctx.stroke();
+
+      ctx.fillStyle = '#ecc94b';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`#${ep.id}`, x + 12, y + 24);
+
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '700 24px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('🗺️', x + cardW / 2, y + 72);
+      ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#fefcbf';
+      ctx.fillText('商业地皮', x + cardW / 2, y + 102);
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#a0aec0';
+      ctx.fillText('空闲待建 · 可开发', x + cardW / 2, y + 128);
+      ctx.textAlign = 'left';
+    } else if (ep.status === 'built') {
+      ctx.fillStyle = 'rgba(38, 32, 16, 0.95)';
+      ctx.fill();
+      ctx.strokeStyle = '#ecc94b';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+
+      ctx.fillStyle = '#ecc94b';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`#${ep.id}`, x + 12, y + 22);
+
+      const starStr = '⭐'.repeat(ep.stars) || '0星';
+      ctx.textAlign = 'right';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(starStr, x + cardW - 12, y + 22);
+      ctx.textAlign = 'left';
+
+      ctx.fillStyle = '#f7fafc';
+      ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(ep.buildingName || '商业房产', x + cardW / 2, y + 58);
+
+      ctx.fillStyle = '#68d391';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`时租: +${ep.hourlyRent} 币/h`, x + cardW / 2, y + 84);
+
+      ctx.fillStyle = '#f6e05e';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`待领租金: ${ep.accruedRent} 币`, x + cardW / 2, y + 108);
+
+      ctx.fillStyle = '#cbd5e0';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`拆迁估: ~${ep.demoCompensation} 币`, x + cardW / 2, y + 132);
+      ctx.textAlign = 'left';
+    }
+  }
+
+  // Footer branding
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('骰娘好感度 · 商业楼市 · 5天收租回本，3天升级回本，输入 .楼市 拆迁 <地号> 暴赚补偿款', 1140, 876);
+  ctx.textAlign = 'left';
+}
+
+// 4.1 Estate Collect Receipt Scene
+function drawEstateCollectScene(ctx, view) {
+  const scene = view.estateCollectScene || {};
+  const accent = '#ecc94b';
+  const money = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  const text = (value, x, y, size, color, width, bold = false) => {
+    ctx.font = `${bold ? '700 ' : ''}${size}px "Segoe UI Emoji", "Microsoft YaHei", sans-serif`;
+    ctx.fillStyle = color;
+    if (width) ctx.fillText(String(value), x, y, width);
+    else ctx.fillText(String(value), x, y);
+  };
+  const panel = (x, y, w, h, color, radius = 8) => {
+    roundedRect(ctx, x, y, w, h, radius);
+    ctx.fillStyle = color;
+    ctx.fill();
+  };
+
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  // 1. Dark obsidian background with champagne gold diagonal grid lines
+  const gradient = ctx.createLinearGradient(0, 0, 1200, 900);
+  gradient.addColorStop(0, '#16191f');
+  gradient.addColorStop(0.5, '#13161c');
+  gradient.addColorStop(1, '#0e1014');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 1200, 900);
+
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.04)';
+  ctx.lineWidth = 1;
+  for (let x = -900; x < 1200; x += 64) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + 900, 900);
+    ctx.stroke();
+  }
+
+  // 2. Scene Header
+  drawEstateSceneHeader(ctx, view, accent);
+
+  // 3. Top 4 KPI Cards (x = 36 to 1164, total width 1128, 4 cards: width 267, gap 20, y = 112, height = 126)
+  const cardW = 267;
+  const cardH = 126;
+  const cardY = 112;
+  const gap = 20;
+  const startX = 36;
+
+  // Card 1: 本次实收到账
+  const x1 = startX;
+  panel(x1, cardY, cardW, cardH, scene.totalCollected > 0 ? 'rgba(40, 34, 18, 0.92)' : 'rgba(24, 26, 32, 0.88)', 10);
+  roundedRect(ctx, x1, cardY, cardW, cardH, 10);
+  ctx.strokeStyle = scene.totalCollected > 0 ? 'rgba(236, 201, 75, 0.55)' : 'rgba(255, 255, 255, 0.12)';
+  ctx.stroke();
+  panel(x1, cardY, cardW, 4, scene.totalCollected > 0 ? accent : '#718096', 4);
+
+  text('💰 本次实收到账', x1 + 16, cardY + 30, 14, scene.totalCollected > 0 ? '#ecc94b' : '#a0aec0');
+  if (scene.totalCollected > 0) {
+    text(`+${money(scene.totalCollected)}`, x1 + 16, cardY + 76, 32, '#f6e05e', cardW - 32, true);
+    text('游戏币已到账', x1 + 16, cardY + 104, 13, '#c8d0cd');
+  } else {
+    text('0 币 (累积中)', x1 + 16, cardY + 74, 25, '#a0aec0', cardW - 32, true);
+    text('每满1币即可收取', x1 + 16, cardY + 104, 13, '#718096');
+  }
+  ctx.textAlign = 'right';
+  text(`余额: ${money(scene.coins)}币`, x1 + cardW - 16, cardY + 104, 13, '#f3c969');
+  ctx.textAlign = 'left';
+
+  // Card 2: 参与清算房产
+  const x2 = startX + cardW + gap;
+  panel(x2, cardY, cardW, cardH, 'rgba(24, 26, 32, 0.88)', 10);
+  roundedRect(ctx, x2, cardY, cardW, cardH, 10);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.stroke();
+  panel(x2, cardY, cardW, 4, '#63b3ed', 4);
+
+  text('🏢 参与清算房产', x2 + 16, cardY + 30, 14, '#90cdf4');
+  const items = scene.items || [];
+  const collectedCount = scene.collectedPlotsCount || 0;
+  text(`${collectedCount} / ${items.length} 处`, x2 + 16, cardY + 74, 30, '#f7f3ea', cardW - 32, true);
+  text(`名下地皮: ${items.length}/${scene.totalPlots || 20} 块`, x2 + 16, cardY + 104, 13, '#a0aec0');
+  ctx.textAlign = 'right';
+  text(collectedCount === items.length && items.length > 0 ? '✨ 全面产出' : '持续累积', x2 + cardW - 16, cardY + 104, 13, '#90cdf4');
+  ctx.textAlign = 'left';
+
+  // Card 3: 名下总时租
+  const x3 = startX + (cardW + gap) * 2;
+  panel(x3, cardY, cardW, cardH, 'rgba(24, 26, 32, 0.88)', 10);
+  roundedRect(ctx, x3, cardY, cardW, cardH, 10);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.stroke();
+  panel(x3, cardY, cardW, 4, '#68d391', 4);
+
+  text('📈 名下总时租产出', x3 + 16, cardY + 30, 14, '#9ae6b4');
+  text(`+${money(scene.totalHourlyRent || 0)}/h`, x3 + 16, cardY + 74, 30, '#68d391', cardW - 32, true);
+  text(`日进预估: ~${money((scene.totalHourlyRent || 0) * 24)} 币/天`, x3 + 16, cardY + 104, 13, '#cbd5e0');
+  ctx.textAlign = 'right';
+  text('按分累积', x3 + cardW - 16, cardY + 104, 13, '#68d391');
+  ctx.textAlign = 'left';
+
+  // Card 4: 大盘指数与拆迁估值
+  const x4 = startX + (cardW + gap) * 3;
+  panel(x4, cardY, cardW, cardH, 'rgba(24, 26, 32, 0.88)', 10);
+  roundedRect(ctx, x4, cardY, cardW, cardH, 10);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.stroke();
+  panel(x4, cardY, cardW, 4, '#f6ad55', 4);
+
+  text('🏛️ 大盘与拆迁估值', x4 + 16, cardY + 30, 14, '#fbd38d');
+  text(`~${money(scene.totalDemoValue || 0)} 币`, x4 + 16, cardY + 74, 28, '#f3c969', cardW - 32, true);
+  text(`实时楼市指数: ${scene.estateIndex || 1.0}x`, x4 + 16, cardY + 104, 13, '#cbd5e0');
+  ctx.textAlign = 'right';
+  text('拆迁可套现', x4 + cardW - 16, cardY + 104, 13, '#f6ad55');
+  ctx.textAlign = 'left';
+
+  // 4. Property Settlement Table (Container: y = 254 to 846, height = 592)
+  const tblX = 36;
+  const tblY = 254;
+  const tblW = 1128;
+  const tblH = 592;
+  panel(tblX, tblY, tblW, tblH, 'rgba(16, 20, 27, 0.94)', 12);
+  roundedRect(ctx, tblX, tblY, tblW, tblH, 12);
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.28)';
+  ctx.stroke();
+
+  // Table Title & Stats Bar
+  text('房产收益结算明细', tblX + 22, tblY + 30, 18, '#edf3e9', 300, true);
+  ctx.textAlign = 'right';
+  text(scene.totalCollected > 0 ? '✨ 租金收益已自动存入个人现金钱包' : '⏰ 各房产租金正在持续累积，未满整数币将保留继续挂机', tblX + tblW - 22, tblY + 30, 13, '#a0aec0', 680);
+  ctx.textAlign = 'left';
+
+  // Table Header (y = tblY + 44, h = 34)
+  const headY = tblY + 44;
+  panel(tblX + 16, headY, tblW - 32, 34, 'rgba(32, 38, 52, 0.85)', 6);
+  const cols = [
+    { label: '地号 / 房产名称', x: tblX + 32, w: 240, align: 'left' },
+    { label: '品质星级', x: tblX + 290, w: 120, align: 'left' },
+    { label: '时租效益', x: tblX + 430, w: 130, align: 'left' },
+    { label: '挂机时长', x: tblX + 580, w: 130, align: 'left' },
+    { label: '毛收益 / 偷盗损失', x: tblX + 730, w: 200, align: 'left' },
+    { label: '本次到账 / 状态', x: tblX + tblW - 36, w: 150, align: 'right' }
+  ];
+  cols.forEach(c => {
+    ctx.textAlign = c.align;
+    text(c.label, c.x, headY + 22, 13, '#a0aec0', c.w, true);
+  });
+  ctx.textAlign = 'left';
+
+  // Table Rows (start at tblY + 84)
+  const rowStartY = tblY + 84;
+  const rowH = 43;
+  const rowGap = 5;
+  const maxRows = 10;
+  const displayItems = items.slice(0, maxRows);
+
+  if (items.length === 0) {
+    // Empty state
+    panel(tblX + 32, rowStartY + 60, tblW - 64, 240, 'rgba(25, 30, 40, 0.65)', 10);
+    ctx.textAlign = 'center';
+    text('🏢', tblX + tblW / 2, rowStartY + 140, 48, '#a0aec0');
+    text('名下暂无已落成的商业房产', tblX + tblW / 2, rowStartY + 185, 20, '#e2e8f0', 500, true);
+    text('发送指令  .楼市 建造 <地号> <建筑>  开发商业地产，或发送  .楼市 建筑  查阅图鉴！', tblX + tblW / 2, rowStartY + 225, 15, '#ecc94b', 700);
+    ctx.textAlign = 'left';
+  } else {
+    displayItems.forEach((it, index) => {
+      const ry = rowStartY + index * (rowH + rowGap);
+      const isAlt = index % 2 === 1;
+      panel(tblX + 16, ry, tblW - 32, rowH, isAlt ? 'rgba(26, 32, 44, 0.75)' : 'rgba(20, 25, 35, 0.75)', 6);
+
+      // Col 1: 地号 / 房产名称
+      panel(tblX + 28, ry + 10, 36, 22, 'rgba(236, 201, 75, 0.15)', 4);
+      ctx.textAlign = 'center';
+      text(`#${it.id}`, tblX + 46, ry + 26, 12, '#ecc94b', 32, true);
+      ctx.textAlign = 'left';
+      text(it.name, tblX + 74, ry + 27, 16, '#edf3e9', 190, true);
+
+      // Col 2: 品质星级
+      const starStr = '⭐'.repeat(it.stars) || '0星';
+      text(starStr, tblX + 290, ry + 27, 13, it.stars > 0 ? '#f6e05e' : '#a0aec0', 120);
+
+      // Col 3: 时租效益
+      text(`+${it.hourlyRent} 币/h`, tblX + 430, ry + 27, 14, '#68d391', 130, true);
+
+      // Col 4: 挂机时长
+      text(it.hoursText || '0分钟', tblX + 580, ry + 27, 14, '#cbd5e0', 130);
+
+      // Col 5: 毛收益 / 偷盗损失
+      if (it.stolen > 0) {
+        text(`毛额 ${it.gross} | `, tblX + 730, ry + 27, 13, '#a0aec0', 80);
+        text(`被盗 -${it.stolen}`, tblX + 810, ry + 27, 13, '#fc8181', 110, true);
+      } else {
+        text(`毛收益: ${it.gross} 币 (无失窃)`, tblX + 730, ry + 27, 13, '#a0aec0', 190);
+      }
+
+      // Col 6: 本次到账 / 状态
+      ctx.textAlign = 'right';
+      if (it.collected) {
+        text(`+${money(it.net)} 币`, tblX + tblW - 36, ry + 27, 16, '#f6e05e', 140, true);
+      } else {
+        text('累积中', tblX + tblW - 36, ry + 27, 14, '#718096', 140);
+      }
+      ctx.textAlign = 'left';
+    });
+
+    if (items.length > maxRows) {
+      const moreY = rowStartY + maxRows * (rowH + rowGap);
+      panel(tblX + 16, moreY, tblW - 32, 28, 'rgba(236, 201, 75, 0.08)', 4);
+      ctx.textAlign = 'center';
+      text(`...及其他 ${items.length - maxRows} 处房产（已全部自动化清算入账）`, tblX + tblW / 2, moreY + 19, 13, '#ecc94b');
+      ctx.textAlign = 'left';
+    }
+  }
+
+  // Bottom Notice & Tip inside table container (y = tblY + 546)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.beginPath();
+  ctx.moveTo(tblX + 20, tblY + 542);
+  ctx.lineTo(tblX + tblW - 20, tblY + 542);
+  ctx.stroke();
+
+  text('💡 贴士：商业时租按分钟实时累积，每满 1 币即可提取；累积过久有被他人顺手偷租的风险，建议经常收取！', tblX + 24, tblY + 568, 13, '#a0aec0', 950);
+  ctx.textAlign = 'right';
+  text('快捷操作: .楼市 升级 1-5 | .楼市 建筑', tblX + tblW - 24, tblY + 568, 13, '#ecc94b', 300);
+  ctx.textAlign = 'left';
+
+  // 5. Footer Branding (y = 874)
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('🏢 商业楼市帝国 · 5天收租回本，3天升级回本，大盘利好时拆迁套现暴赚', 36, 874);
+  ctx.textAlign = 'right';
+  ctx.fillText('骰娘好感度 · 黄金商业地产清算系统', 1164, 874);
+  ctx.textAlign = 'left';
+
+  ctx.restore();
+}
+
+// 5. Market Scene
+function drawMarketScene(ctx, view) {
+  const scene = view.marketScene || {};
+  drawEstateSceneHeader(ctx, view, '#4299e1');
+
+  // Top Countdown & News Bar
+  roundedRect(ctx, 48, 106, 1104, 76, 8);
+  ctx.fillStyle = 'rgba(16, 24, 38, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(66, 153, 225, 0.45)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  const estateTrend = (typeof scene.prevEstateIndex === 'number' && typeof scene.estateIndex === 'number')
+    ? (scene.estateIndex > scene.prevEstateIndex ? ' 📈' : (scene.estateIndex < scene.prevEstateIndex ? ' 📉' : ''))
+    : '';
+  const wInfo = scene.weather ? `   |   ${scene.weather.icon} ${scene.weather.name} (${scene.weather.shortCountdown})` : '';
+  ctx.fillText(`⏰ 刷新倒计时: ${scene.countdown || '30:00'}   |   🏢 楼市指数: ${scene.estateIndex || 1.0}x${estateTrend}   |   现金: ${scene.coins || 0} 币${wInfo}`, 68, 134);
+
+  const newsText = (scene.breakingNews && scene.breakingNews.length > 0)
+    ? scene.breakingNews.join('   |   ')
+    : '当前大盘行情温和波动，未见重大调控或恶劣灾害，适合按兵不动或择机建仓。';
+  ctx.fillStyle = '#ecc94b';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  // 新闻栏不再使用 fillText(maxWidth) 强行横向压缩；按自然字宽分成最多两行。
+  const newsRows = wrapLine(ctx, `🔥【重磅快讯】${newsText}`, 800).slice(0, 2);
+  newsRows.forEach((row, index) => ctx.fillText(row, 68, 158 + index * 16));
+  ctx.fillStyle = '#90cdf4';
+  ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`市场情绪：${scene.marketSentiment || '平稳交易 · 等待消息'}`, 900, 162);
+
+  // 2 Tables (Left: Crops, Right: Animals)
+  const tableW = 540;
+  const tableH = 620;
+  const tY = 196;
+
+  const isMist = !!scene.isMist || (scene.weather && scene.weather.id === 'mist');
+  if (isMist) {
+    // 迷雾天气视觉：伸手不见五指，大雾遮蔽行情看板
+    roundedRect(ctx, 48, tY, 1104, tableH, 10);
+    ctx.fillStyle = 'rgba(16, 22, 28, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(160, 174, 192, 0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.lineWidth = 1;
+
+    for (let fi = 0; fi < 5; fi++) {
+      roundedRect(ctx, 48 + fi * 20, tY + 40 + fi * 105, 1104 - fi * 40, 75, 8);
+      ctx.fillStyle = `rgba(226, 232, 240, ${0.03 + fi * 0.015})`;
+      ctx.fill();
+    }
+
+    const cardW = 720, cardH = 260;
+    const cX = 48 + (1104 - cardW) / 2;
+    const cY = tY + (tableH - cardH) / 2;
+    roundedRect(ctx, cX, cY, cardW, cardH, 12);
+    ctx.fillStyle = 'rgba(10, 15, 20, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(203, 213, 224, 0.6)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.lineWidth = 1;
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 32px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('🌁 迷雾锁市 · 伸手不见五指', cX + cardW / 2, cY + 70);
+
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('浓重大雾彻底笼罩了万象商交所的全部行情看板', cX + cardW / 2, cY + 115);
+    ctx.fillText('所有作物的具体价格、涨跌走向与看板数据均已湮灭于浓雾之中……', cX + cardW / 2, cY + 145);
+
+    roundedRect(ctx, cX + 60, cY + 175, cardW - 120, 48, 6);
+    ctx.fillStyle = 'rgba(236, 201, 75, 0.12)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(236, 201, 75, 0.4)';
+    ctx.stroke();
+
+    ctx.fillStyle = '#ecc94b';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('💡【重要提示】顶部突发快讯仍可正常接收，请耐心等待雾气散去', cX + cardW / 2, cY + 205);
+    ctx.textAlign = 'left';
+  } else {
+    const isFog = !!scene.isFog || (scene.weather && scene.weather.id === 'fog');
+    const suspendedSet = new Set(scene.suspendedNames || (scene.weather && scene.weather.suspendedNames) || []);
+
+    // Crops Board
+    roundedRect(ctx, 48, tY, tableW, tableH, 8);
+    ctx.fillStyle = 'rgba(14, 26, 22, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(72, 187, 120, 0.45)';
+    ctx.stroke();
+
+    ctx.fillStyle = '#48bb78';
+    ctx.fillRect(48, tY, tableW, 5);
+    ctx.fillStyle = '#68d391';
+    ctx.font = '700 19px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('🌱 农场作物实时行情表（现价/上期涨跌）', 68, tY + 36);
+
+    const CROP_COLS = [
+      { key: 'name', text: '作物名称', x: 68 },
+      { key: 'cost', text: '种子成本', x: 175 },
+      { key: 'cycle', text: '成长周期', x: 265 },
+      { key: 'price', text: '产物现价', x: 355 },
+      { key: 'trend', text: '行情涨跌', x: 455 }
+    ];
+
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    CROP_COLS.forEach((col) => {
+      ctx.fillText(col.text, col.x, tY + 68);
+    });
+
+    const cropPrices = scene.cropPrices || {};
+    const prevCropPrices = scene.prevCropPrices || {};
+    CROPS_DEF.forEach((c, idx) => {
+      const rY = tY + 94 + idx * 25;
+      const cur = cropPrices[c.id] || c.baseProductPrice;
+      const prev = prevCropPrices[c.id] || c.baseProductPrice;
+      const pct = prev > 0 ? Math.round((cur / prev - 1) * 100) : 0;
+      const isSuspended = suspendedSet.has(c.productName) || suspendedSet.has(c.name) || suspendedSet.has(c.id);
+
+      if (idx % 2 === 1) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.02)';
+        ctx.fillRect(56, rY - 17, tableW - 16, 23);
+      }
+      ctx.fillStyle = isSuspended ? '#a0aec0' : '#f7fafc';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(c.name + (isSuspended ? ' [停市]' : ''), CROP_COLS[0].x, rY);
+
+      ctx.fillStyle = '#cbd5e0';
+      ctx.fillText(isFog ? '🌫️ 遮蔽' : `${c.seedPrice} 币`, CROP_COLS[1].x, rY);
+      ctx.fillText(`${c.growMinutes} 分`, CROP_COLS[2].x, rY);
+
+      if (isSuspended) {
+        ctx.fillStyle = '#718096';
+        ctx.fillText(isFog ? '??? 币' : `${cur} 币`, CROP_COLS[3].x, rY);
+        ctx.fillStyle = '#fc8181';
+        ctx.fillText('🚫 停市', CROP_COLS[4].x, rY);
+      } else if (isFog) {
+        ctx.fillStyle = '#a0aec0';
+        ctx.fillText('??? 币', CROP_COLS[3].x, rY);
+        if (pct > 0) {
+          ctx.fillStyle = '#fc8181';
+          ctx.fillText('📈 上涨', CROP_COLS[4].x, rY);
+        } else if (pct < 0) {
+          ctx.fillStyle = '#68d391';
+          ctx.fillText('📉 下跌', CROP_COLS[4].x, rY);
+        } else {
+          ctx.fillStyle = '#a0aec0';
+          ctx.fillText('持平 --', CROP_COLS[4].x, rY);
+        }
+      } else {
+        ctx.fillStyle = '#ffd700';
+        ctx.fillText(`${cur} 币`, CROP_COLS[3].x, rY);
+        if (pct > 0) {
+          ctx.fillStyle = '#fc8181';
+          ctx.fillText(`+${pct}% 📈`, CROP_COLS[4].x, rY);
+        } else if (pct < 0) {
+          ctx.fillStyle = '#68d391';
+          ctx.fillText(`${pct}% 📉`, CROP_COLS[4].x, rY);
+        } else {
+          ctx.fillStyle = '#a0aec0';
+          ctx.fillText('持平 --', CROP_COLS[4].x, rY);
+        }
+      }
+    });
+
+    // Animals Board
+    roundedRect(ctx, 612, tY, tableW, tableH, 8);
+    ctx.fillStyle = 'rgba(28, 22, 16, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(237, 137, 54, 0.45)';
+    ctx.stroke();
+
+    ctx.fillStyle = '#ed8936';
+    ctx.fillRect(612, tY, tableW, 5);
+    ctx.fillStyle = '#f6ad55';
+    ctx.font = '700 19px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('🐣 阳光牧场副产品实时行情表', 632, tY + 36);
+
+    const ANIMAL_COLS = [
+      { key: 'name', text: '动物品类', x: 632 },
+      { key: 'cost', text: '幼崽成本', x: 739 },
+      { key: 'cycle', text: '成长周期', x: 829 },
+      { key: 'price', text: '产物现价', x: 919 },
+      { key: 'trend', text: '行情涨跌', x: 1019 }
+    ];
+
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ANIMAL_COLS.forEach((col) => {
+      ctx.fillText(col.text, col.x, tY + 68);
+    });
+
+    const animalPrices = scene.animalPrices || {};
+    const prevAnimalPrices = scene.prevAnimalPrices || {};
+    ANIMALS_DEF.forEach((a, idx) => {
+      const rY = tY + 94 + idx * 25;
+      const cur = animalPrices[a.id] || a.baseProductPrice;
+      const prev = prevAnimalPrices[a.id] || a.baseProductPrice;
+      const pct = prev > 0 ? Math.round((cur / prev - 1) * 100) : 0;
+      const isSuspended = suspendedSet.has(a.productName) || suspendedSet.has(a.name) || suspendedSet.has(a.id);
+
+      if (idx % 2 === 1) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.02)';
+        ctx.fillRect(620, rY - 17, tableW - 16, 23);
+      }
+      ctx.fillStyle = isSuspended ? '#a0aec0' : '#f7fafc';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(a.name + (isSuspended ? ' [停市]' : ''), ANIMAL_COLS[0].x, rY);
+
+      ctx.fillStyle = '#cbd5e0';
+      ctx.fillText(isFog ? '🌫️ 遮蔽' : `${a.cubPrice} 币`, ANIMAL_COLS[1].x, rY);
+      ctx.fillText(`${a.growMinutes} 分`, ANIMAL_COLS[2].x, rY);
+
+      if (isSuspended) {
+        ctx.fillStyle = '#718096';
+        ctx.fillText(isFog ? '??? 币' : `${cur} 币`, ANIMAL_COLS[3].x, rY);
+        ctx.fillStyle = '#fc8181';
+        ctx.fillText('🚫 停市', ANIMAL_COLS[4].x, rY);
+      } else if (isFog) {
+        ctx.fillStyle = '#a0aec0';
+        ctx.fillText('??? 币', ANIMAL_COLS[3].x, rY);
+        if (pct > 0) {
+          ctx.fillStyle = '#fc8181';
+          ctx.fillText('📈 上涨', ANIMAL_COLS[4].x, rY);
+        } else if (pct < 0) {
+          ctx.fillStyle = '#68d391';
+          ctx.fillText('📉 下跌', ANIMAL_COLS[4].x, rY);
+        } else {
+          ctx.fillStyle = '#a0aec0';
+          ctx.fillText('持平 --', ANIMAL_COLS[4].x, rY);
+        }
+      } else {
+        ctx.fillStyle = '#ffd700';
+        ctx.fillText(`${cur} 币`, ANIMAL_COLS[3].x, rY);
+        if (pct > 0) {
+          ctx.fillStyle = '#fc8181';
+          ctx.fillText(`+${pct}% 📈`, ANIMAL_COLS[4].x, rY);
+        } else if (pct < 0) {
+          ctx.fillStyle = '#68d391';
+          ctx.fillText(`${pct}% 📉`, ANIMAL_COLS[4].x, rY);
+        } else {
+          ctx.fillStyle = '#a0aec0';
+          ctx.fillText('持平 --', ANIMAL_COLS[4].x, rY);
+        }
+      }
+    });
+  }
+
+  // Footer branding
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText(`仓库现存 ${scene.warehouseCount || 0} 件，清仓估值 ~${scene.warehouseValue || 0} 币（🌱自产保底高于市价） · 指令: .仓库 | .市场 买入/出售/一键出售`, 1140, 876);
+  ctx.textAlign = 'left';
+}
+
+// Equipment illustrations use vector primitives so Linux does not need emoji fonts.
+function drawRentalDevice(ctx, id, x, y, color) {
+  ctx.save(); ctx.translate(x, y); ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+  const line = (points) => { ctx.beginPath(); points.forEach((p,i) => i ? ctx.lineTo(...p) : ctx.moveTo(...p)); ctx.stroke(); };
+  const box = (x,y,w,h,r=5) => { roundedRect(ctx,x,y,w,h,r); ctx.fill(); ctx.stroke(); };
+  const circle = (x,y,r) => { ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.stroke(); };
+  ctx.strokeStyle = color; ctx.fillStyle = '#183c43';
+  if (['cooler','fridge'].includes(id)) {
+    box(-22,-34,44,65); line([[-22,-10],[22,-10]]); line([[13,1],[13,15]]);
+    if(id==='cooler') { circle(-2,10,13); for(let i=0;i<4;i++){ctx.save();ctx.translate(-2,10);ctx.rotate(i*Math.PI/2);line([[0,0],[7,-5],[9,2]]);ctx.restore();} }
+    else { for(let i=0;i<3;i++){ctx.save();ctx.translate(-3,9);ctx.rotate(i*Math.PI/3);line([[-10,0],[10,0]]);ctx.restore();} }
+    line([[-15,32],[-15,36]]);line([[15,32],[15,36]]);
+  } else if (['fertilizer','nutrient','feed','rebate'].includes(id)) {
+    const bag = id==='fertilizer'||id==='feed';
+    if(bag) {box(-24,-27,48,57,10);line([[-18,-21],[18,-21]]);}
+    else { box(-9,-35,18,12,3);line([[-8,-23],[-8,-12],[-25,21],[-21,30],[21,30],[25,21],[8,-12],[8,-23]]);line([[-18,13],[18,13]]); }
+    if(id==='rebate'){circle(0,10,10);line([[-3,4],[4,10],[-3,16]]);}
+    else if(id==='feed'){line([[-12,7],[-6,-3],[9,0],[15,12],[2,19],[-12,7]]);}
+    else {line([[0,22],[0,-1]]);line([[0,10],[-11,0],[-11,10],[0,15],[11,6],[11,-3],[0,6]]);}
+  } else if (['permit','bulk'].includes(id)) {
+    box(-24,-31,48,62,4); line([[-14,-19],[14,-19]]);line([[-14,-9],[7,-9]]);line([[-14,1],[14,1]]);
+    circle(5,18,9);line([[1,18],[4,21],[10,14]]);
+    if(id==='bulk')line([[-31,-22],[-31,36],[16,36]]);
+  } else if (id==='chip') {
+    box(-21,-21,42,42);box(-12,-12,24,24,2);
+    for(let i=-15;i<=15;i+=10){line([[i,-29],[i,-21]]);line([[i,21],[i,29]]);line([[-29,i],[-21,i]]);line([[21,i],[29,i]]);}
+  } else if(id==='robot') {
+    box(-27,-18,54,40,9);line([[0,-18],[0,-29]]);circle(0,-33,3);
+    circle(-12,-2,4);circle(12,-2,4);line([[-12,12],[12,12]]);
+    circle(-17,29,7);circle(17,29,7);line([[-27,0],[-36,8],[-36,20]]);line([[27,0],[36,8],[36,20]]);
+  } else if(['cloak','escape'].includes(id)) {
+    line([[0,-34],[-16,-18],[-30,29],[0,19],[30,29],[16,-18],[0,-34]]);
+    circle(0,-12,9);line([[-8,12],[0,4],[8,12]]);
+    if(id==='escape'){circle(0,1,37);line([[27,-29],[36,-29],[36,-20]]);}
+  } else if(['radar','oracle'].includes(id)) {
+    circle(0,0,30);circle(0,0,18);circle(0,0,5);line([[0,0],[23,-21]]);
+    line([[-35,0],[35,0]]);line([[0,-35],[0,35]]);
+    ctx.fillStyle=color;ctx.beginPath();ctx.arc(-14,17,3,0,Math.PI*2);ctx.fill();
+    if(id==='oracle'){line([[-23,36],[23,36]]);line([[0,30],[0,36]]);}
+  } else if(id==='twins') {
+    circle(-15,0,16);circle(15,0,16);line([[-15,-28],[-15,-18]]);line([[-25,-24],[-20,-19]]);
+    line([[7,-14],[4,-29],[15,-20],[26,-29],[23,-14]]);line([[-9,24],[9,24],[3,30]]);
+  } else if(id==='rent') {
+    box(-26,-20,24,51,2);box(2,-33,24,64,2);
+    for(let j=0;j<3;j++)for(let i=0;i<2;i++){line([[-20+i*10,-10+j*12],[-17+i*10,-10+j*12]]);line([[8+i*10,-22+j*12],[11+i*10,-22+j*12]]);}
+  } else if(id==='climate') {
+    ctx.beginPath();ctx.arc(0,12,31,Math.PI,Math.PI*2);ctx.stroke();line([[-31,12],[31,12]]);line([[-36,19],[36,19]]);
+    circle(0,-32,7);line([[0,12],[0,-16]]);line([[-15,12],[-10,-10]]);line([[15,12],[10,-10]]);
+  } else if(id==='gloves') {
+    line([[-25,31],[-25,4],[-15,-11],[-15,-28],[-6,-28],[-6,-10],[-15,7],[-15,31]]);
+    line([[25,31],[25,4],[15,-11],[15,-28],[6,-28],[6,-10],[15,7],[15,31]]);
+    line([[-15,-28],[-24,-35],[-31,-28]]);line([[15,-28],[24,-35],[31,-28]]);
+  }
+  ctx.restore();
+}
+
+function drawRentalScene(ctx, view) {
+  const s = view.rentalScene, colors = { '保鲜':'#83dffa','交易':'#edc37b','安防':'#f39581','农牧':'#9ae5b1','博弈':'#c9a2f5','潜行':'#9daff5','情报':'#7ce3d8','楼市':'#edc37b' };
+  const bg = ctx.createLinearGradient(0,0,1200,900);bg.addColorStop(0,'#102e36');bg.addColorStop(1,'#07161f');ctx.fillStyle=bg;ctx.fillRect(0,0,1200,900);
+  ctx.strokeStyle='#1b3a43';ctx.lineWidth=1;
+  for(let x=0;x<1200;x+=40){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,900);ctx.stroke();}
+  for(let y=0;y<900;y+=40){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(1200,y);ctx.stroke();}
+  const text=(str,x,y,size=18,color='#dceceb',bold=false)=>{ctx.font=`${bold?'700':'400'} ${size}px "Segoe UI Emoji", "Microsoft YaHei", sans-serif`;ctx.fillStyle=color;ctx.textAlign='left';ctx.textBaseline='alphabetic';ctx.fillText(String(str),x,y);};
+  const wrap=(str,x,y,width,size=18,color='#b7cecf',maxLines=3)=>{
+    ctx.font=`400 ${size}px "Segoe UI Emoji", "Microsoft YaHei", sans-serif`;let lines=[],line='';
+    for(const char of String(str||'')){if(char==='\n'||ctx.measureText(line+char).width>width){lines.push(line);line=char==='\n'?'':char;}else line+=char;}
+    if(line)lines.push(line);lines.slice(0,maxLines).forEach((l,i)=>text(i===maxLines-1&&lines.length>maxLines?l.slice(0,-1)+'…':l,x,y+i*(size+7),size,color));
+  };
+  const panel=(x,y,w,h,fill='#102831',stroke='#30505b')=>{roundedRect(ctx,x,y,w,h,16);ctx.fillStyle=fill;ctx.fill();ctx.strokeStyle=stroke;ctx.lineWidth=1;ctx.stroke();};
+  text('ESTATE  /  EQUIPMENT ATELIER',40,35,13,'#76b9bd',true);
+  if (s.weather) {
+    text(`${s.weather.icon || '🌤️'} ${s.weather.name || ''} · ${s.weather.shortCountdown || ''}${s.isRainDoubled ? ' · 🌧️租金翻倍中' : ''}`, 260, 35, 13, s.isRainDoubled ? '#f39581' : '#94b7bb', true);
+  }
+  const title={inventory:'我的设备库',help:'设备使用指南',radar:'全域财富雷达',forecast:'下一期行情情报'}[s.mode]||'庄园设备租赁';
+  text(title,40,88,38,'#eff6ee',true);
+  wrap(`${s.name} · ${s.mode==='inventory'?'独立存储，随取随用':'专业设备，为每一步经营加码'}`,42,118,690,16,'#94b7bb',1);
+  panel(886,34,274,94,'#1e383a','#58736b');text('可用游戏币',910,63,14,'#aed1bd');text(Number(s.balance||0).toLocaleString('en-US'),910,102,30,'#f2d19a',true);
+  if (s.isRainDoubled) {
+    panel(40,144,1120,67,'#2b1a14','#a85032');
+  } else {
+    panel(40,144,1120,67,'#193b41','#386369');
+  }
+  wrap(s.notice || '01 租用设备    →    02 立即启用 / 进入专属库存    →    03 指定目标消耗    →    04 按条件触发',60,172,1080,17,s.isRainDoubled ? '#ffd2b8' : '#cbebe5',2);
+  if(['shop','inventory'].includes(s.mode)) {
+    const items=(s.items||[]).slice(0,6);
+    items.forEach((d,i)=>{
+      const x=40+(i%3)*382, y=232+Math.floor(i/3)*257, c=colors[d.category]||'#91d9d3';
+      panel(x,y,356,240,'#102831',d.active?'#699d83':'#30505b');
+      const glow=ctx.createRadialGradient(x+303,y+54,0,x+303,y+54,58);glow.addColorStop(0,'#294952');glow.addColorStop(1,'#102831');ctx.fillStyle=glow;ctx.fillRect(x+247,y+7,103,100);
+      drawRentalDevice(ctx,d.id,x+302,y+55,c);
+      text(String(d.number).padStart(2,'0')+'  /  '+d.category,x+18,y+27,13,c,true);
+      wrap(d.name,x+18,y+57,226,20,'#eff4ed',2);
+      text(`${d.cost} 币`,x+18,y+113,25,c,true);text(d.duration,x+118,y+111,13,'#adc8cc');
+      wrap(d.desc,x+18,y+143,320,16,'#b7cecf',3);
+      ctx.fillStyle='#23444a';ctx.fillRect(x+18,y+207,320,1);
+      text(d.active?'● 生效中':`库存 ×${d.stock||0}`,x+18,y+229,13,d.active?'#9ae5b1':'#90abb1');
+      ctx.textAlign='right';ctx.font='400 12px "Microsoft YaHei", sans-serif';ctx.fillStyle='#a9c9ca';ctx.fillText(d.active?d.status.replace('生效中 · ',''):s.mode==='shop'?`.设备 租用 ${d.number}`:`.设备 使用 ${d.number}`,x+337,y+229);ctx.textAlign='left';
+    });
+    if(!items.length){panel(40,232,1120,497);drawRentalDevice(ctx,'robot',600,385,'#83dffa');text('设备库暂时为空',479,473,28,'#e9f2e9',true);text('发送 .设备 查看可租用设备；租用后持续型设备会立即启用。',308,523,19);}
+  } else {
+    const reports=s.reports||[];
+    if(s.mode==='radar') {
+      reports.slice(0,6).forEach((r,i)=>{const x=40+i%2*570,y=232+Math.floor(i/2)*172;panel(x,y,550,154);text('目标 '+((s.page-1)*6+i+1),x+18,y+28,13,'#7ce3d8',true);wrap(r,x+18,y+57,510,17,'#d5e6df',3);});
+      if(!reports.length)text('当前没有可供侦察的其他庄园。',70,285,24);
+    } else if(s.mode==='forecast') {
+      panel(40,232,1120,154);wrap(reports[0],60,263,1080,18,'#edcc8e',4);
+      reports.slice(1,9).forEach((r,i)=>{const x=40+i%2*570,y=402+Math.floor(i/2)*83;panel(x,y,550,69);text(r,x+20,y+43,21,'#cbeae1',true);});
+    } else {
+      panel(40,232,1120,510);reports.slice(0,10).forEach((r,i)=>wrap(`${i+1}. ${r}`,65,261+i*47,1070,17,'#d4e6dd',2));
+    }
+  }
+  panel(40,762,1120,101,'#0b212b');
+  text(`第 ${s.page||1} / ${s.pages||1} 页`,61,790,16,'#f1cd92',true);
+  text(`累计租用 ${s.spent||0} 币   ·   使用 ${s.uses||0} 次   ·   培养舱返还 ${s.rebates||0} 币`,252,790,15,'#a9c5c7');
+  text('.设备 租用 编号 [数量]    .设备 使用 编号 [目标]    .设备库 [页码]',61,821,18,'#e0eae2');
+  text('商店翻页：.设备 2 / .设备 3    ·    详细用法：.设备 教程    ·    庄园动态可查看自动触发记录',61,847,14,'#8fafb6');
+  ctx.textAlign='right';ctx.font='12px sans-serif';ctx.fillStyle='#648d98';ctx.fillText('AIR  /  MANOR LAB',1159,888);ctx.textAlign='left';
+}
+
+// 6. Security Scene
+function drawSecurityScene(ctx, view) {
+  const scene = view.securityScene || {};
+  drawEstateSceneHeader(ctx, view, '#e53e3e');
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#f7f3ea'; ctx.font = '700 19px "Microsoft YaHei", sans-serif';
+  ctx.fillText('当前防线：' + (scene.currentName || '暂无安保'), 62, 132, 740);
+  ctx.textAlign = 'right'; ctx.fillStyle = '#f3c969';
+  ctx.fillText('余额 ' + (scene.coins || 0) + ' 币', 1138, 132);
+  ctx.textAlign = 'left'; ctx.font = '15px "Microsoft YaHei", sans-serif'; ctx.fillStyle = '#b7c7dc';
+  ctx.fillText('剩余防护 ' + (scene.charges || 0) + '/10 次 · 每次遭遇偷窃消耗1次，无论成败', 62, 163);
+  const colors = ['#8bafba', '#8bbba1', '#77b7d9', '#a594dd', '#ddb778', '#6cd8d2', '#99a7ff', '#f1a4d5'];
+  (scene.tiers || SECURITY_DEF).slice(0, 8).forEach((t, i) => {
+    const x = 48 + (i % 4) * 280, y = 192 + Math.floor(i / 4) * 254, w = 264;
+    const color = colors[i], active = scene.level === t.level;
+    roundedRect(ctx, x, y, w, 238, 14); ctx.fillStyle = active ? '#302137' : 'rgba(20,25,36,0.94)'; ctx.fill();
+    ctx.strokeStyle = active ? color : '#3a4252'; ctx.lineWidth = active ? 3 : 1; ctx.stroke(); ctx.lineWidth = 1;
+    ctx.textAlign = 'left'; ctx.fillStyle = color; ctx.font = '800 22px "Microsoft YaHei", sans-serif';
+    ctx.fillText('Lv.' + t.level, x + 18, y + 32);
+    ctx.textAlign = 'right'; ctx.font = '13px "Microsoft YaHei", sans-serif';
+    ctx.fillText(active ? '已部署' : '10次合同', x + w - 18, y + 30);
+    ctx.textAlign = 'center'; ctx.fillStyle = '#f4f3f8'; ctx.font = '700 18px "Microsoft YaHei", sans-serif';
+    ctx.fillText(t.name, x + w / 2, y + 65, w - 28);
+    ctx.fillStyle = '#f3c969'; ctx.font = '700 21px "Microsoft YaHei", sans-serif';
+    ctx.fillText((scene.tiers ? t.hireCost : [80, 180, 380, 720, 1200, 1900, 2900, 4200][i]) + ' 游戏币', x + w / 2, y + 101);
+    ctx.textAlign = 'left'; ctx.fillStyle = '#cbd5e0'; ctx.font = '15px "Microsoft YaHei", sans-serif';
+    ctx.fillText('抓捕率 ' + Math.round(t.catchRate * 100) + '%', x + 18, y + 132);
+    roundedRect(ctx, x + 18, y + 144, w - 36, 8, 4); ctx.fillStyle = '#394354'; ctx.fill();
+    roundedRect(ctx, x + 18, y + 144, (w - 36) * t.catchRate, 8, 4); ctx.fillStyle = color; ctx.fill();
+    ctx.fillStyle = '#d9dfeb'; ctx.font = '14px "Microsoft YaHei", sans-serif';
+    ctx.fillText('罚金 ' + Math.round(t.fineMult * 100) + '% · 保留产物+罚金 ' + (1 + t.fineMult).toFixed(2) + 'x', x + 18, y + 179);
+    ctx.textAlign = 'center'; ctx.fillStyle = color; ctx.font = '700 15px "Microsoft YaHei", sans-serif';
+    ctx.fillText('.安保 雇佣 ' + t.level, x + w / 2, y + 216);
+  });
+  ctx.textAlign = 'left';
+  roundedRect(ctx, 48, 712, 1104, 134, 12); ctx.fillStyle = 'rgba(20,25,36,0.94)'; ctx.fill();
+  ctx.font = '16px "Microsoft YaHei", sans-serif'; ctx.fillStyle = '#f3c969';
+  ctx.fillText(view.quote || '签订防护合同，守住你的庄园收益。', 68, 742, 1064);
+  ctx.fillStyle = '#c4cedd'; ctx.font = '14px "Microsoft YaHei", sans-serif';
+  ctx.fillText('抓捕覆盖农田、牧场和租金；罚金按本次目标市价计算，最低30币，最多扣除小偷当前余额。', 68, 773);
+  ctx.fillText('罚金全额归庄园主；产物保留与罚金比例仅为参考，不是固定收益或期望收益。', 68, 799);
+  ctx.fillText('重新雇佣重置10次防护；.安保 自定义 可保存专属守卫与文案，全等级通用。', 68, 825);
+  ctx.textAlign = 'right'; ctx.fillStyle = '#a0aec0'; ctx.fillText('庄园安保指挥部 · .安保 雇佣 <1~8>', 1138, 877); ctx.textAlign = 'left';
+}
+
+// 7. Seed Store Scene (All 20 Seeds in 4 rows x 5 cols)
+function drawSeedStoreScene(ctx, view) {
+  const scene = view.seedStoreScene || {};
+  drawEstateSceneHeader(ctx, view, '#48bb78');
+
+  // Top Stats Bar
+  roundedRect(ctx, 48, 106, 1104, 46, 8);
+  ctx.fillStyle = 'rgba(15, 23, 18, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(72, 187, 120, 0.4)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🌱 农场种子选购大厅 (全20种)   |   现金: ${scene.coins || 0} 游戏币   |   半小时大盘刷新倒计时: ${scene.countdown || '30:00'}`, 68, 135);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#f3c969';
+  ctx.fillText(`播种指令: .农场 播种 <地号> <作物名>`, 1132, 135);
+  ctx.textAlign = 'left';
+
+  // 4 rows x 5 cols grid = 20 cards
+  const startX = 48;
+  const startY = 162;
+  const cardW = 210;
+  const cardH = 160;
+  const gapX = 13.5;
+  const gapY = 12;
+
+  const cropPrices = scene.cropPrices || {};
+  CROPS_DEF.forEach((c, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = startX + col * (cardW + gapX);
+    const y = startY + row * (cardH + gapY);
+    const curPrice = cropPrices[c.id] || c.baseProductPrice;
+    const icon = CROP_ICONS[c.id] || '🌱';
+    const pct = Math.round((curPrice / c.baseProductPrice - 1) * 100);
+
+    roundedRect(ctx, x, y, cardW, cardH, 8);
+    ctx.fillStyle = 'rgba(20, 34, 24, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(72, 187, 120, 0.45)';
+    ctx.stroke();
+
+    // Top indicator
+    ctx.fillStyle = '#48bb78';
+    ctx.fillRect(x, y, cardW, 4);
+
+    // Number & Grow time
+    ctx.fillStyle = '#68d391';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`#${i + 1}`, x + 10, y + 22);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#cbd5e0';
+    ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`⏱️ ${c.growMinutes}分钟`, x + cardW - 10, y + 22);
+    ctx.textAlign = 'left';
+
+    // Title
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f7fafc';
+    ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`${icon} ${c.name}`, x + cardW / 2, y + 54);
+
+    // Price
+    const ratio = curPrice / c.baseProductPrice;
+    const curSeedPrice = Math.max(1, Math.round(c.seedPrice * ratio));
+    ctx.fillStyle = '#f3c969';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`种子售价: ${curSeedPrice} 币`, x + cardW / 2, y + 80);
+
+    // Yield
+    ctx.fillStyle = '#c6f6d5';
+    ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`产出: ${c.baseYield}份 ${c.productName}`, x + cardW / 2, y + 106);
+
+    // Current Price with Trend
+    ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    const trendText = pct > 0 ? `+${pct}% 📈` : pct < 0 ? `${pct}% 📉` : `持平`;
+    const trendColor = pct > 0 ? '#fc8181' : pct < 0 ? '#68d391' : '#a0aec0';
+    ctx.fillStyle = '#ffd700';
+    ctx.fillText(`现价: ${curPrice}币 `, x + cardW / 2 - 24, y + 130);
+    ctx.fillStyle = trendColor;
+    ctx.fillText(`(${trendText})`, x + cardW / 2 + 36, y + 130);
+
+    // Button outline shortcut
+    roundedRect(ctx, x + 14, y + 140, cardW - 28, 16, 3);
+    ctx.fillStyle = 'rgba(72, 187, 120, 0.15)';
+    ctx.fill();
+    ctx.fillStyle = '#68d391';
+    ctx.font = '10px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`快速播种: .农场 播种 1 ${c.name}`, x + cardW / 2, y + 152);
+
+    ctx.textAlign = 'left';
+  });
+
+  // Footer branding
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('骰娘好感度 · 生态农场种子中心 · 支持一键播种：.农场 播种 一键 <作物名>', 1140, 876);
+  ctx.textAlign = 'left';
+}
+
+// 8. Cub Store Scene (All 20 Animals in 4 rows x 5 cols)
+function drawCubStoreScene(ctx, view) {
+  const scene = view.cubStoreScene || {};
+  drawEstateSceneHeader(ctx, view, '#ed8936');
+
+  // Top Stats Bar
+  roundedRect(ctx, 48, 106, 1104, 46, 8);
+  ctx.fillStyle = 'rgba(28, 20, 14, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(237, 137, 54, 0.4)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🐣 阳光牧场幼崽繁育中心 (全20种)   |   现金: ${scene.coins || 0} 游戏币   |   半小时大盘刷新倒计时: ${scene.countdown || '30:00'}`, 68, 135);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#f3c969';
+  ctx.fillText(`养殖指令: .牧场 养殖 <圈号> <动物名>`, 1132, 135);
+  ctx.textAlign = 'left';
+
+  const startX = 48;
+  const startY = 162;
+  const cardW = 210;
+  const cardH = 160;
+  const gapX = 13.5;
+  const gapY = 12;
+
+  const animalPrices = scene.animalPrices || {};
+  ANIMALS_DEF.forEach((a, i) => {
+    const col = i % 5;
+    const row = Math.floor(i / 5);
+    const x = startX + col * (cardW + gapX);
+    const y = startY + row * (cardH + gapY);
+    const curPrice = animalPrices[a.id] || a.baseProductPrice;
+    const icon = ANIMAL_ICONS[a.id] || '🐾';
+    const pct = Math.round((curPrice / a.baseProductPrice - 1) * 100);
+
+    roundedRect(ctx, x, y, cardW, cardH, 8);
+    ctx.fillStyle = 'rgba(38, 26, 18, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(237, 137, 54, 0.45)';
+    ctx.stroke();
+
+    ctx.fillStyle = '#ed8936';
+    ctx.fillRect(x, y, cardW, 4);
+
+    // Number & Grow time
+    ctx.fillStyle = '#f6ad55';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`#${i + 1}`, x + 10, y + 22);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#cbd5e0';
+    ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`⏱️ ${a.growMinutes}分钟`, x + cardW - 10, y + 22);
+    ctx.textAlign = 'left';
+
+    // Title
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f7fafc';
+    ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`${icon} ${a.name}`, x + cardW / 2, y + 54);
+
+    // Price
+    const ratio = curPrice / a.baseProductPrice;
+    const curCubPrice = Math.max(1, Math.round(a.cubPrice * ratio));
+    ctx.fillStyle = '#f3c969';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`幼崽售价: ${curCubPrice} 币`, x + cardW / 2, y + 80);
+
+    // Yield
+    ctx.fillStyle = '#feebc8';
+    ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`产出: ${a.baseYield}份 ${a.productName.slice(0, 7)}`, x + cardW / 2, y + 106);
+
+    // Current Price with Trend
+    ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    const trendText = pct > 0 ? `+${pct}% 📈` : pct < 0 ? `${pct}% 📉` : `持平`;
+    const trendColor = pct > 0 ? '#fc8181' : pct < 0 ? '#68d391' : '#a0aec0';
+    ctx.fillStyle = '#ffd700';
+    ctx.fillText(`现价: ${curPrice}币 `, x + cardW / 2 - 24, y + 130);
+    ctx.fillStyle = trendColor;
+    ctx.fillText(`(${trendText})`, x + cardW / 2 + 36, y + 130);
+
+    // Quick tip
+    roundedRect(ctx, x + 14, y + 140, cardW - 28, 16, 3);
+    ctx.fillStyle = 'rgba(237, 137, 54, 0.15)';
+    ctx.fill();
+    ctx.fillStyle = '#f6ad55';
+    ctx.font = '10px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`快速养殖: .牧场 养殖 1 ${a.name.slice(0, 4)}`, x + cardW / 2, y + 152);
+
+    ctx.textAlign = 'left';
+  });
+
+  // Footer branding
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('骰娘好感度 · 阳光牧场幼崽中心 · 支持一键养殖：.牧场 养殖 一键 <动物名>', 1140, 876);
+  ctx.textAlign = 'left';
+}
+
+// 9. Building Store Scene (All 6 Commercial Buildings Showcase)
+function drawBuildingStoreScene(ctx, view) {
+  const scene = view.buildingStoreScene || {};
+  drawEstateSceneHeader(ctx, view, '#ecc94b');
+
+  // Top Notice Bar
+  roundedRect(ctx, 48, 106, 1104, 52, 8);
+  ctx.fillStyle = 'rgba(26, 22, 14, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.45)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🏢 商业地产全系精算图鉴   |   现金: ${scene.coins || 0} 游戏币   |   楼市大盘拆迁指数: ${scene.estateIndex || 1.0}x`, 68, 133);
+
+  ctx.fillStyle = '#ecc94b';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💡【商业地产开发指南】建造造价随楼市大盘实时浮动；拆迁补偿按大盘公允估值结算并享1.5倍成本收益上限保护！', 68, 150);
+
+  // 2 rows x 3 cols = 6 Deluxe Cards
+  const startX = 48;
+  const startY = 170;
+  const cardW = 354;
+  const cardH = 265;
+  const gapX = 21;
+  const gapY = 16;
+
+  BUILDINGS_DEF.forEach((b, i) => {
+    const col = i % 3;
+    const row = Math.floor(i / 3);
+    const x = startX + col * (cardW + gapX);
+    const y = startY + row * (cardH + gapY);
+    const icon = BUILDING_ICONS[b.id] || '🏢';
+
+    roundedRect(ctx, x, y, cardW, cardH, 10);
+    ctx.fillStyle = 'rgba(32, 28, 16, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(236, 201, 75, 0.5)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.lineWidth = 1;
+
+    ctx.fillStyle = '#ecc94b';
+    ctx.fillRect(x, y, cardW, 5);
+
+    // Number & Building Name
+    ctx.fillStyle = '#f6e05e';
+    ctx.font = '700 22px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`${icon} ${b.name}`, x + 20, y + 36);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#cbd5e0';
+    ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`代号: ${b.id}`, x + cardW - 20, y + 34);
+    ctx.textAlign = 'left';
+
+    // Base cost & Rent
+    roundedRect(ctx, x + 16, y + 50, cardW - 32, 60, 6);
+    ctx.fillStyle = 'rgba(236, 201, 75, 0.1)';
+    ctx.fill();
+
+    const estateIdx = typeof scene.estateIndex === 'number' ? scene.estateIndex : 1.0;
+    const curPrice = Math.max(10, Math.round(b.basePrice * estateIdx));
+    ctx.fillStyle = '#f3c969';
+    ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`💰 实时建造造价: ${curPrice} 游戏币 (${estateIdx}x)`, x + 26, y + 74);
+    ctx.fillStyle = '#68d391';
+    ctx.fillText(`💵 基础收租时效: +${b.baseRentPerHour} 币/h`, x + 26, y + 98);
+
+    // Upgrade cost & Rent
+    roundedRect(ctx, x + 16, y + 118, cardW - 32, 60, 6);
+    ctx.fillStyle = 'rgba(72, 187, 120, 0.08)';
+    ctx.fill();
+
+    ctx.fillStyle = '#ecc94b';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`⭐ 升星造价: ${b.upgradeCost} 币/星 (上限5星)`, x + 26, y + 142);
+    ctx.fillStyle = '#48bb78';
+    ctx.fillText(`📈 升星增幅: +${b.upgradeRentPerHour} 币/h`, x + 26, y + 164);
+
+    // 5-star max
+    const maxRent = b.baseRentPerHour + b.upgradeRentPerHour * 5;
+    ctx.fillStyle = '#ffd700';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`🏆 5星顶级时租: +${maxRent} 币/h  |  拆迁最高享1.5x成本保护`, x + 20, y + 202);
+
+    // Quick Command Button
+    roundedRect(ctx, x + 16, y + 218, cardW - 32, 34, 6);
+    ctx.fillStyle = 'rgba(236, 201, 75, 0.2)';
+    ctx.fill();
+    ctx.strokeStyle = '#ecc94b';
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`建造指令: .楼市 建造 <地号> ${b.name.slice(0, 4)}`, x + cardW / 2, y + 240);
+    ctx.textAlign = 'left';
+  });
+
+  // Bottom Notice & Action Guidance (H: 120)
+  const bY = 726;
+  roundedRect(ctx, 48, bY, 1104, 136, 8);
+  ctx.fillStyle = 'rgba(20, 18, 14, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.35)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f6e05e';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🏢【商业楼市开发与投资全流程指引】', 68, bY + 28);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('1. 购置地皮：输入“.楼市 购地”解锁新地皮（最高上限20块），拥有空闲商业地皮方可进行地产规划开发；', 68, bY + 54);
+  ctx.fillText('2. 建造地产：输入“.楼市 建造 <地号> <建筑名/代号>”（例如: .楼市 建造 1 单身公寓），建造完成后即刻开始按小时产生丰厚租金；', 68, bY + 76);
+  ctx.fillText('3. 升级与拆迁：输入“.楼市 升级 <地号>”可升星提高时租产出；遇到大盘拆迁利好消息，输入“.楼市 拆迁 <地号>”可按当前物价倍率变现巨款！', 68, bY + 98);
+  ctx.fillText('4. 租金防盗：累积租金超 100 币容易引来小偷觊觎，请常发送“.楼市 收租”入袋为安，或雇佣 8 级安保反噬重罚小偷！', 68, bY + 120);
+
+  // Footer branding
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('骰娘好感度 · 商业楼市图鉴 · 发送 .楼市 查看我的名下地皮', 1140, 876);
+  ctx.textAlign = 'left';
+}
+
+// 10. Steal Radar Scene (Target Intelligence Card)
+function drawStealRadarScene(ctx, view) {
+  const scene = view.stealRadarScene || {};
+  drawEstateSceneHeader(ctx, view, '#e53e3e');
+
+  // Top Status Bar
+  roundedRect(ctx, 48, 106, 1104, 66, 8);
+  ctx.fillStyle = 'rgba(28, 16, 20, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 62, 62, 0.45)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🕵️ 侦查员: ${scene.thiefName || '神偷'}   |   现金储备: ${scene.thiefCoins || 0} 游戏币   |   ⏱️ 刷新倒计时: ${scene.countdown || '30:00'}`, 68, 132);
+
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🎯 已锁定 ${scene.targets ? scene.targets.length : 0} 个活跃庄园（至多随机6所·每30分钟刷新） · 支持名字与序号（1~6）直偷与锁定！`, 68, 156);
+
+  const targets = scene.targets || [];
+  if (targets.length === 0) {
+    // Empty state
+    roundedRect(ctx, 48, 184, 1104, 665, 8);
+    ctx.fillStyle = 'rgba(20, 16, 20, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(229, 62, 62, 0.25)';
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fc8181';
+    ctx.font = '700 24px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('🔍 全服雷达扫描完毕：暂无正在种植、养殖或累积租金的活跃庄园！', 600, 480);
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('当前各位庄园主可能已将产物收获入库，或者尚未开垦耕作。稍后再来踩点侦查吧！', 600, 520);
+    ctx.textAlign = 'left';
+  } else {
+    // 2 columns x 3 rows grid
+    const cols = 2;
+    const cardW = 542;
+    const cardH = 208;
+    const startX = 48;
+    const startY = 184;
+    const gapX = 20;
+    const gapY = 16;
+
+    targets.slice(0, 6).forEach((t, i) => {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const x = startX + col * (cardW + gapX);
+      const y = startY + row * (cardH + gapY);
+
+      roundedRect(ctx, x, y, cardW, cardH, 8);
+      ctx.fillStyle = t.hasGuard ? 'rgba(32, 18, 22, 0.92)' : 'rgba(22, 20, 26, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = t.farmStealable > 0 || t.ranchStealable > 0 || t.rentStealable > 0
+        ? 'rgba(237, 137, 54, 0.6)'
+        : 'rgba(255, 255, 255, 0.12)';
+      ctx.stroke();
+
+      // Top color bar
+      ctx.fillStyle = t.farmStealable > 0 || t.ranchStealable > 0 || t.rentStealable > 0 ? '#ed8936' : '#718096';
+      ctx.fillRect(x, y, cardW, 4);
+
+      // Target Name with index
+      ctx.fillStyle = '#fff';
+      ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`【${i + 1}】🏡 ${t.name || '庄园主'}`, x + 16, y + 28);
+
+      // Security Badge on top-right
+      ctx.textAlign = 'right';
+      if (t.hasGuard) {
+        ctx.fillStyle = '#fc8181';
+        ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`🛡️ ${/^Lv\.?\s*\d+/i.test(t.securityName || '') ? t.securityName : `Lv.${t.securityLevel} ${t.securityName}`} (${t.securityCharges}次)`, x + cardW - 16, y + 28);
+      } else {
+        ctx.fillStyle = '#a0aec0';
+        ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText('🚨 门禁虚设 (无安保)', x + cardW - 16, y + 28);
+      }
+      ctx.textAlign = 'left';
+
+      // Divider
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.beginPath();
+      ctx.moveTo(x + 16, y + 42);
+      ctx.lineTo(x + cardW - 16, y + 42);
+      ctx.stroke();
+
+      // Row 1: Farm status
+      const farmStatusColor = t.farmStealable > 0 ? '#68d391' : (t.farmMature > 0 ? '#ecc94b' : '#a0aec0');
+      ctx.fillStyle = farmStatusColor;
+      ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      const farmText = t.farmCrops ? `🌾 农田: ${t.farmMature}/${t.farmTotal}成熟 [${t.farmCrops}]` : `🌾 农田: ${t.farmTotal}地 (${t.farmGrowing}生长/${t.farmMature}成熟)`;
+      ctx.fillText(farmText, x + 16, y + 68, cardW - 120);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = t.farmStealable > 0 ? '#48bb78' : '#718096';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(t.farmStealable > 0 ? `可偷 ${t.farmStealable} 块` : (t.farmMature > 0 ? '不可偷/已偷过' : '未成熟'), x + cardW - 16, y + 68);
+      ctx.textAlign = 'left';
+
+      // Row 2: Ranch status
+      const ranchStatusColor = t.ranchStealable > 0 ? '#f6ad55' : (t.ranchMature > 0 ? '#ecc94b' : '#a0aec0');
+      ctx.fillStyle = ranchStatusColor;
+      ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      const ranchText = t.ranchProducts ? `🐑 牧场: ${t.ranchMature}/${t.ranchTotal}产出 [${t.ranchProducts}]` : `🐑 牧场: ${t.ranchTotal}圈 (${t.ranchGrowing}养殖/${t.ranchMature}成熟)`;
+      ctx.fillText(ranchText, x + 16, y + 104, cardW - 120);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = t.ranchStealable > 0 ? '#ed8936' : '#718096';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(t.ranchStealable > 0 ? `可偷 ${t.ranchStealable} 圈` : (t.ranchMature > 0 ? '不可偷/已偷过' : '未成熟'), x + cardW - 16, y + 104);
+      ctx.textAlign = 'left';
+
+      // Row 3: Rent status
+      const rentStatusColor = t.rentStealable > 0 ? '#63b3ed' : '#a0aec0';
+      ctx.fillStyle = rentStatusColor;
+      ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      const rentText = `🏢 楼市: 累积待领 ${t.accruedRent || 0} 币 (${t.estatePlots || 0}地块)`;
+      ctx.fillText(rentText, x + 16, y + 140, cardW - 130);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = t.rentStealable > 0 ? '#4299e1' : '#fc8181';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      const rentBadge = t.rentCooldown ? `冷却中 (${t.rentCooldownText})` : (t.rentStealable > 0 ? `可偷 ~${t.rentStealable}币` : '暂无可偷');
+      ctx.fillText(rentBadge, x + cardW - 16, y + 140);
+      ctx.textAlign = 'left';
+
+      // Row 4: Quick Action Command
+      roundedRect(ctx, x + 12, y + 162, cardW - 24, 34, 6);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+      ctx.fill();
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`👉 搜刮: .偷菜 ${i + 1} 或 ${t.name}  |  锁定: .偷菜 锁定 ${t.name}`, x + 20, y + 184, cardW - 40);
+    });
+  }
+
+  // Bottom Notice
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💡 支持按名字设定目标（.偷菜 锁定 <名字/1~6>），输入“.偷菜 目标”一键搜刮；每半小时自动随机刷新至多6所庄园！', 1140, 878);
+  ctx.textAlign = 'left';
+}
+
+// 10. Warehouse Scene
+function drawMarketReceiptScene(ctx, view) {
+  const s = view.marketReceiptScene;
+  const accent = s.buy ? '#9bc9ff' : '#80e0b3';
+  const money = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  const text = (value, x, y, size, color, width, bold = false) => {
+    ctx.font = `${bold ? '700 ' : ''}${size}px "Microsoft YaHei", "Noto Sans CJK SC", sans-serif`;
+    ctx.fillStyle = color; ctx.fillText(String(value), x, y, width);
+  };
+  const panel = (x, y, w, h, color, radius = 16) => {
+    roundedRect(ctx, x, y, w, h, radius); ctx.fillStyle = color; ctx.fill();
+  };
+  ctx.save(); ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  const gradient = ctx.createLinearGradient(0, 0, 1200, 900);
+  gradient.addColorStop(0, '#112b28'); gradient.addColorStop(1, '#0b1420');
+  ctx.fillStyle = gradient; ctx.fillRect(0, 0, 1200, 900);
+  ctx.strokeStyle = 'rgba(128,224,179,.06)'; ctx.lineWidth = 1;
+  for (let x = -900; x < 1200; x += 64) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 900, 900); ctx.stroke(); }
+  panel(40, 32, 1120, 832, '#172823', 24);
+  panel(64, 56, 6, 78, accent, 3);
+  text('庄园商交所 / TRANSACTION RECEIPT', 88, 78, 13, '#89a79c', 750);
+  text(s.buy ? '进货完成' : '出售成功', 86, 120, 34, '#f1f6ef', 650, true);
+  ctx.textAlign = 'right';
+  text(`${s.name || '庄园主'} · 第 ${s.page || 1} / ${s.pages || 1} 页`, 1120, 88, 16, '#aec4b9', 390);
+  text('已入账  /  交易完成', 1120, 119, 14, accent, 320);
+  ctx.textAlign = 'left';
+  panel(68, 150, 1064, 150, '#203c32');
+  text(s.buy ? '本次支出' : '净到账（已扣手续费）', 94, 180, 16, '#b7d4c5', 300);
+  text(`${s.buy ? '−' : '+'}${money(s.total)}`, 90, 247, 54, s.buy ? '#c6e1ff' : accent, 440, true);
+  text('游戏币 · 全单合计', 94, 278, 14, '#8daf9e', 400);
+  ctx.strokeStyle = '#385647'; ctx.beginPath(); ctx.moveTo(566, 174); ctx.lineTo(566, 278); ctx.stroke();
+  text(s.buy ? '本次购入' : `手续费 ${(s.feeRate * 100 || 0).toFixed(0)}% · ${money(s.fee || 0)} 币`, 600, 187, 15, '#afc8ba', 250);
+  text(s.buy ? `${money(s.count)} 件` : `毛额 ${money(s.grossTotal || s.total)}`, 600, 233, 30,
+    s.buy || s.profit >= 0 ? accent : '#ffaaa0', 260, true);
+  text('钱包余额', 898, 187, 15, '#afc8ba', 210);
+  text(money(s.balance), 898, 233, 30, '#f2dc9a', 208, true);
+  text('交易明细', 88, 337, 20, '#eff4ed', 250, true);
+  ctx.textAlign = 'right'; text(s.buy ? '按实际成交价入库' : '折旧已计入收入 · 手续费按好感档位计算', 1110, 337, 13, '#91aa9c', 630); ctx.textAlign = 'left';
+  panel(68, 354, 1064, 36, '#263c31', 7);
+  const xs = [90, 420, 550, 708, 890, 1108];
+  ['商品 / 来源', '数量', s.buy ? '成交单价' : '折后均价', '成本合计', s.buy ? '支出' : '收入', s.buy ? '状态' : '盈亏'].forEach((label, i) => {
+    ctx.textAlign = i === 5 ? 'right' : 'left'; text(label, xs[i], 378, 13, '#aec4b5', 175);
+  });
+  (s.items || []).slice(0, 10).forEach((item, index) => {
+    const y = 393 + index * 37;
+    panel(68, y, 1064, 35, index % 2 ? '#1c3028' : '#1a2c26', 4);
+    ctx.textAlign = 'left';
+    text(item.name, xs[0], y + 23, 16, '#edf3e9', 195, true);
+    text(item.source || '', 290, y + 23, 12, '#8eb9a4', 115);
+    text(`×${money(item.count)}`, xs[1], y + 23, 15, '#c2d4c6', 105);
+    text(money(item.unitPrice), xs[2], y + 23, 15, '#c2d4c6', 140);
+    text(money(item.cost), xs[3], y + 23, 15, '#c2d4c6', 155);
+    text(money(item.amount), xs[4], y + 23, 16, '#efdaa4', 140, true);
+    ctx.textAlign = 'right';
+    text(s.buy ? '已入库' : `${item.profit >= 0 ? '+' : ''}${money(item.profit)}`, xs[5], y + 23, 15,
+      s.buy || item.profit >= 0 ? accent : '#ffa79e', 165);
+  });
+  ctx.textAlign = 'left';
+  text(s.buy ? '成本按本次成交价记录，后续行情变化不会改写成本。' : '出售金额已扣除陈化折价；盈亏 = 本次收入 − 对应库存成本。', 88, 795, 14, '#a0b6a8', 1000);
+  ctx.strokeStyle = '#375045'; ctx.setLineDash([4, 6]); ctx.beginPath(); ctx.moveTo(88, 814); ctx.lineTo(1110, 814); ctx.stroke(); ctx.setLineDash([]);
+  text('查看库存  .仓库', 88, 842, 14, accent, 310);
+  ctx.textAlign = 'right'; text('批量交易  .市场 出售 土豆10玉米5', 1110, 842, 14, '#b7c9ba', 680);
+  ctx.restore();
+}
+
+function drawWarehouseScene(ctx, view) {
+  const scene = view.warehouseScene || {};
+  drawEstateSceneHeader(ctx, view, '#38a169');
+
+  // Top summary banner
+  roundedRect(ctx, 48, 106, 1104, 76, 8);
+  ctx.fillStyle = 'rgba(16, 28, 22, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(56, 161, 105, 0.45)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`📦 仓库总存量: ${scene.warehouseCount || 0} 件   |   💰 实时清仓估值: ${scene.warehouseValue || 0} 游戏币   |   现金: ${scene.coins || 0} 游戏币`, 68, 134);
+
+  ctx.fillStyle = '#68d391';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`自产估值: ${scene.selfTotalValue || 0} 币   |   外部库存: ${scene.specTotalValue || 0} 币   |   每批存满2h折价10%（最高80%）   |   行情: ${scene.countdown || '30:00'}`, 68, 162);
+
+  // Main Container
+  const containerW = 1104;
+  const containerH = 620;
+  const cY = 196;
+
+  roundedRect(ctx, 48, cY, containerW, containerH, 8);
+  ctx.fillStyle = 'rgba(14, 22, 18, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(72, 187, 120, 0.35)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#38a169';
+  ctx.fillRect(48, cY, containerW, 5);
+
+  const items = scene.items || [];
+  if (items.length === 0) {
+    // Empty state display
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.font = '700 64px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('📦', 600, cY + 160);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 24px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('当前庄园仓库空空如也', 600, cY + 220);
+
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('您尚未储存任何农产品或畜牧副产物，快去生产或搜刮囤积吧！', 600, cY + 258);
+
+    roundedRect(ctx, 240, cY + 300, 720, 180, 8);
+    ctx.fillStyle = 'rgba(20, 36, 28, 0.8)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(56, 161, 105, 0.3)';
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#ecc94b';
+    ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('💡【存货入库途径】', 270, cY + 336);
+
+    ctx.fillStyle = '#cbd5e0';
+    ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('1. 农场种植：发送“.农场 播种 一键 小麦”，待成熟后发送“.农场 收获”；', 270, cY + 372);
+    ctx.fillText('2. 牧场养殖：发送“.牧场 养殖 一键 土鸡”，待成熟后发送“.牧场 收获”；', 270, cY + 404);
+    ctx.fillText('3. 庄园搜刮：发送“.偷菜”侦查全服雷达，输入“.偷菜 <名字/1~6>”一键顺走他人产物；', 270, cY + 436);
+    ctx.fillText('4. 工业生产：建造工业流水线与物流终端机，矿物与工业成品直运入库！', 270, cY + 468);
+  } else if (items.some((it) => it.sourceLabel)) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#68d391';
+    ctx.font = '700 18px "Microsoft YaHei", sans-serif';
+    ctx.fillText(`来源分账 · 第 ${scene.page || 1}/${scene.totalPages || 1} 页`, 68, cY + 34);
+    const cols = [68, 240, 345, 402, 507, 595, 700, 845, 985];
+    const widths = [162, 95, 47, 95, 78, 95, 135, 130, 142];
+    const headers = ['物产', '来源', '数量', '实际成本/件', '大盘价', '折后均价', '存放 / 折旧', '变现收入', '预计总盈亏'];
+    ctx.font = '700 13px "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = '#a0aec0';
+    headers.forEach((text, i) => ctx.fillText(text, cols[i], cY + 66, widths[i]));
+    items.slice(0, 18).forEach((it, index) => {
+      const y = cY + 96 + index * 27;
+      ctx.fillStyle = index % 2 ? 'rgba(255,255,255,.04)' : 'rgba(0,0,0,.10)';
+      ctx.fillRect(58, y - 19, 1084, 26);
+      const values = [it.name, it.sourceLabel, String(it.count), String(it.costPrice), String(it.price), String(it.salePrice), it.depText, String(it.total), `${it.totalProfit >= 0 ? '+' : ''}${it.totalProfit}`];
+      ctx.font = '13px "Microsoft YaHei", sans-serif';
+      values.forEach((value, i) => {
+        ctx.fillStyle = i === 1 ? (it.source === 'self' ? '#68d391' : '#f6ad55') : i === 8 ? (it.totalProfit >= 0 ? '#68d391' : '#fc8181') : i === 7 ? '#ecc94b' : '#e2e8f0';
+        ctx.fillText(value || '', cols[i], y, widths[i]);
+      });
+    });
+    ctx.font = '13px "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = '#a0aec0';
+    ctx.fillText('同来源按实际入库成本加权；折旧逐批计算，均价仅用于展示，成交收入按批次合计。', 68, cY + 589, 1060);
+  } else {
+    // Legacy input remains supported for the other plugin versions.
+    ctx.fillStyle = '#68d391';
+    ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('📋 存货物产明细与变现估值表（每存满2小时折价10%）', 68, cY + 34);
+
+    const COLS = [
+      { key: 'idx', text: '序号', x: 68 },
+      { key: 'name', text: '物产类别与名称', x: 108 },
+      { key: 'count', text: '总存量', x: 248 },
+      { key: 'cost', text: '账面成本', x: 325 },
+      { key: 'price', text: '大盘现价', x: 410 },
+      { key: 'profit', text: '单位盈亏', x: 495 },
+      { key: 'dep', text: '存放 / 折价', x: 620 },
+      { key: 'breakdown', text: '自产 / 外部存量', x: 745 },
+      { key: 'total', text: '变现总估值', x: 915 }
+    ];
+
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    COLS.forEach((c) => {
+      ctx.fillText(c.text, c.x, cY + 66);
+    });
+
+    const maxDisplay = 18;
+    const displayList = items.slice(0, maxDisplay);
+
+    displayList.forEach((it, idx) => {
+      const rY = cY + 92 + idx * 28;
+      if (idx % 2 === 1) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+        ctx.fillRect(56, rY - 18, containerW - 16, 26);
+      }
+
+      // 序号
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(String(idx + 1).padStart(2, '0'), COLS[0].x, rY);
+
+      // 物产名称与图标
+      ctx.fillStyle = '#f7fafc';
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.icon || '📦'} ${it.name}`, COLS[1].x, rY);
+
+      // 总存量
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.count} 件`, COLS[2].x, rY);
+
+      // 单件成本 (动态成本)
+      const costVal = typeof it.costPrice === 'number' ? it.costPrice : 0;
+      ctx.fillStyle = costVal > 0 ? '#cbd5e0' : '#718096';
+      ctx.fillText(costVal > 0 ? `@${costVal} 币` : '0 币', COLS[3].x, rY);
+
+      // 实时大盘价
+      ctx.fillStyle = '#cbd5e0';
+      ctx.fillText(`${it.price} 币`, COLS[4].x, rY);
+
+      // 单位盈亏
+      const profitVal = typeof it.profitPerUnit === 'number' ? it.profitPerUnit : (it.price - costVal);
+      const profitPct = typeof it.profitPct === 'number' ? it.profitPct : (costVal > 0 ? Math.round((profitVal / costVal) * 100) : 0);
+      if (profitVal > 0) {
+        ctx.fillStyle = '#68d391';
+        ctx.fillText(`+${profitVal} (+${profitPct}%)`, COLS[5].x, rY);
+      } else if (profitVal < 0) {
+        ctx.fillStyle = '#fc8181';
+        ctx.fillText(`${profitVal} (${profitPct}%)`, COLS[5].x, rY);
+      } else {
+        ctx.fillStyle = '#a0aec0';
+        ctx.fillText(`0 币 (0%)`, COLS[5].x, rY);
+      }
+
+      // 存放 / 折价
+      const timeStr = it.depTimeText || (it.storedHours ? `${it.storedHours}h` : '0分');
+      if (it.depRate > 0) {
+        ctx.fillStyle = '#fc8181';
+        ctx.fillText(`⏳${timeStr} (-${Math.round(it.depRate * 100)}%)`, COLS[6].x, rY);
+      } else {
+        ctx.fillStyle = '#68d391';
+        ctx.fillText(`✨${timeStr} (保鲜)`, COLS[6].x, rY);
+      }
+
+      // 自产/外部存量
+      if (it.selfCount > 0 && it.specCount > 0) {
+        ctx.fillStyle = '#68d391';
+        ctx.fillText(`🌱${it.selfCount}`, COLS[7].x, rY);
+        const w1 = ctx.measureText(`🌱${it.selfCount}`).width;
+        ctx.fillStyle = '#a0aec0';
+        ctx.fillText(' / ', COLS[7].x + w1, rY);
+        const w2 = ctx.measureText(' / ').width;
+        ctx.fillStyle = '#ed8936';
+        ctx.fillText(`🛒${it.specCount}`, COLS[7].x + w1 + w2, rY);
+      } else if (it.selfCount > 0) {
+        ctx.fillStyle = '#68d391';
+        ctx.fillText(`🌱自产 ${it.selfCount} 件`, COLS[7].x, rY);
+      } else {
+        ctx.fillStyle = '#ed8936';
+        ctx.fillText(`🛒外部 ${it.specCount} 件`, COLS[7].x, rY);
+      }
+
+      // 变现总估值
+      ctx.fillStyle = '#ffd700';
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.total} 游戏币`, COLS[8].x, rY);
+    });
+
+    if (items.length > maxDisplay) {
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`... 其余 ${items.length - maxDisplay} 种物产未完全展开，清仓时将一并结算 ...`, 600, cY + 596);
+      ctx.textAlign = 'left';
+    }
+  }
+
+  // Footer branding & quick actions
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText(`翻页: .仓库 ${scene.page < scene.totalPages ? scene.page + 1 : 1}  |  批量: .市场 买入 小麦 10，土豆 5  |  仅卖购入: .市场 出售 市场 小麦 5`, 1140, 854, 1090);
+  ctx.fillText('批量出售同样支持逗号分隔；.市场 清仓 自产 / 市场；省略来源则按原有保护库存优先出售。', 1140, 878, 1090);
+  ctx.textAlign = 'left';
+}
+
+function drawHelpScene(ctx, view) {
+  const scene = view.helpScene || {};
+  const userName = scene.userName || '冒险家';
+  const coins = typeof scene.coins === 'number' ? scene.coins : 0;
+  const affection = typeof scene.affection === 'number' ? scene.affection : 0;
+  const categories = Array.isArray(scene.categories) && scene.categories.length > 0
+    ? scene.categories
+    : defaultHelpCategories();
+
+  // 1. Dark Luxurious Base & Ambient Lighting
+  ctx.save();
+  ctx.fillStyle = '#0a0e16';
+  ctx.fillRect(0, 0, 1200, 900);
+
+  // Subtle radial gold glow (top-left)
+  const g1 = ctx.createRadialGradient(240, 160, 20, 240, 160, 420);
+  g1.addColorStop(0, 'rgba(236, 201, 75, 0.10)');
+  g1.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = g1;
+  ctx.fillRect(0, 0, 800, 500);
+
+  // Subtle radial emerald glow (bottom-right)
+  const g2 = ctx.createRadialGradient(980, 720, 30, 980, 720, 440);
+  g2.addColorStop(0, 'rgba(45, 226, 150, 0.08)');
+  g2.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = g2;
+  ctx.fillRect(500, 400, 700, 500);
+
+  // 2. Header Container (y = 20 to 98)
+  roundedRect(ctx, 36, 20, 1128, 78, 10);
+  ctx.fillStyle = 'rgba(16, 22, 32, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.4)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // Left golden accent bar
+  roundedRect(ctx, 52, 34, 5, 50, 2.5);
+  ctx.fillStyle = '#ecc94b';
+  ctx.fill();
+
+  // Tag Badge: FULL SYSTEM MATRIX
+  roundedRect(ctx, 70, 30, 212, 20, 10);
+  ctx.fillStyle = 'rgba(236, 201, 75, 0.16)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.4)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#f6e05e';
+  ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('✨ 全系统矩阵 · 20+ 热门游戏', 82, 44);
+
+  // Main Header Title
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 25px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🎮 骰娘好感度 · 小游戏合集导航', 70, 72);
+
+  // Subtitle
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('全功能速查指引 · 模拟经营 · 经典棋牌 · 休闲博彩 · 探险解谜 · 互动养成', 70, 90);
+
+  // Right-side User Status Capsule
+  roundedRect(ctx, 770, 36, 374, 46, 23);
+  ctx.fillStyle = 'rgba(26, 32, 44, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  let curX = 788;
+  ctx.fillStyle = '#a0aec0';
+  ctx.fillText('👤', curX, 65);
+  curX += 22;
+  ctx.fillStyle = '#f7fafc';
+  const displayUname = userName.length > 7 ? userName.slice(0, 6) + '…' : userName;
+  ctx.fillText(displayUname, curX, 65);
+  curX += ctx.measureText(displayUname).width + 12;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+  ctx.fillText('|', curX, 65);
+  curX += 12;
+
+  ctx.fillStyle = '#ecc94b';
+  ctx.fillText('💰', curX, 65);
+  curX += 22;
+  ctx.fillStyle = '#ffd700';
+  const displayCoins = `${coins}`;
+  ctx.fillText(displayCoins, curX, 65);
+  curX += ctx.measureText(displayCoins).width + 12;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+  ctx.fillText('|', curX, 65);
+  curX += 12;
+
+  ctx.fillStyle = '#ed64a6';
+  ctx.fillText('💖', curX, 65);
+  curX += 22;
+  ctx.fillStyle = '#f687b3';
+  ctx.fillText(`${affection}`, curX, 65);
+
+  // 3. Subheader Banner (y = 108 to 150)
+  roundedRect(ctx, 36, 108, 1128, 42, 8);
+  ctx.fillStyle = 'rgba(236, 201, 75, 0.08)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.28)';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f6e05e';
+  ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💡【快捷入口】', 54, 134);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  const bannerTip = scene.tip || '所有游戏均支持「.入口」直接发起，亦可使用「.yan 入口」；查阅详细玩法请输入「.帮助 游戏名」或对应教程！';
+  ctx.fillText(bannerTip, 156, 134, 988);
+
+  // 4. 6 Deluxe Category Cards (2 rows x 3 cols)
+  const cardW = 357;
+  const cardH = 332;
+  const gapX = 28.5;
+  const gapY = 14;
+  const startX = 36;
+  const startY = 160;
+
+  categories.slice(0, 6).forEach((cat, i) => {
+    const col = i % 3;
+    const row = Math.floor(i / 3);
+    const cardX = startX + col * (cardW + gapX);
+    const cardY = startY + row * (cardH + gapY);
+    const catColor = cat.color || '#ecc94b';
+
+    // Outer card container
+    roundedRect(ctx, cardX, cardY, cardW, cardH, 10);
+    ctx.fillStyle = 'rgba(18, 24, 35, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = hexToRgba(catColor, 0.35);
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Top color bar
+    roundedRect(ctx, cardX, cardY, cardW, 4, 2);
+    ctx.fillStyle = catColor;
+    ctx.fill();
+
+    // Category Header Strip inside card
+    roundedRect(ctx, cardX + 12, cardY + 12, cardW - 24, 38, 6);
+    ctx.fillStyle = hexToRgba(catColor, 0.12);
+    ctx.fill();
+    ctx.strokeStyle = hexToRgba(catColor, 0.25);
+    ctx.stroke();
+
+    // Icon + Category Title
+    ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = catColor;
+    ctx.fillText(`${cat.icon || '🎮'} ${cat.title}`, cardX + 22, cardY + 37);
+
+    // Subtitle on right
+    if (cat.subtitle) {
+      ctx.textAlign = 'right';
+      ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#a0aec0';
+      ctx.fillText(cat.subtitle, cardX + cardW - 22, cardY + 37, 150);
+      ctx.textAlign = 'left';
+    }
+
+    // Category items (up to 6)
+    const items = Array.isArray(cat.items) ? cat.items.slice(0, 6) : [];
+    const itemH = 39;
+    const itemGap = 5;
+    const itemsStartY = cardY + 58;
+
+    items.forEach((item, j) => {
+      const itY = itemsStartY + j * (itemH + itemGap);
+
+      // Item pill background
+      roundedRect(ctx, cardX + 12, itY, cardW - 24, itemH, 6);
+      ctx.fillStyle = j % 2 === 0 ? 'rgba(255, 255, 255, 0.035)' : 'rgba(255, 255, 255, 0.015)';
+      ctx.fill();
+
+      // Command Badge Pill
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      const cmdText = item.cmd || '';
+      const textMetrics = ctx.measureText(cmdText);
+      const badgeW = Math.min(130, Math.max(50, textMetrics.width + 14));
+
+      roundedRect(ctx, cardX + 18, itY + 7, badgeW, 25, 4);
+      ctx.fillStyle = hexToRgba(catColor, 0.18);
+      ctx.fill();
+      ctx.strokeStyle = hexToRgba(catColor, 0.45);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f7fafc';
+      ctx.fillText(cmdText, cardX + 25, itY + 24, badgeW - 14);
+
+      // Description text
+      const descX = cardX + 22 + badgeW + 8;
+      const maxDescW = cardW - (descX - cardX) - 16;
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#cbd5e0';
+      ctx.fillText(item.desc || '', descX, itY + 24, maxDescW);
+    });
+  });
+
+  // 5. Footer Container (y = 850 to 888)
+  roundedRect(ctx, 36, 850, 1128, 38, 8);
+  ctx.fillStyle = 'rgba(14, 18, 26, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = '#a0aec0';
+  ctx.fillText('💡 所有对局与养成数据均与玩家统一档案同步 · 支持全服排行榜与成就进阶 · 官方Bot点选快捷按钮即刻畅玩', 54, 874);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#ecc94b';
+  ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🎲 骰娘好感度 · 小游戏合集导航 v2.5', 1144, 874);
+  ctx.textAlign = 'left';
+
+  ctx.restore();
+}
+
+// -------------------- 工业与自动化流水线场景绘制系统 --------------------
+const INDUSTRY_ITEMS = [
+  // Tier 1: 生矿与基础化工
+  { id: 'iron_ore', name: '铁矿石', tier: 1, basePrice: 3, icon: '⛏️', desc: '原生铁矿石，高炉冶炼的基础原料' },
+  { id: 'copper_ore', name: '铜矿石', tier: 1, basePrice: 3, icon: '🪨', desc: '富含纯铜的伴生矿石，电气工业基石' },
+  { id: 'coal', name: '原煤', tier: 1, basePrice: 3, icon: '⬛', desc: '高能炭黑燃料，支撑火力发电与钢材冶炼' },
+  { id: 'crude_oil', name: '原油', tier: 1, basePrice: 4, icon: '🛢️', desc: '地下黑色黄金，现代高分子化学的源泉' },
+  { id: 'quartz', name: '石英砂', tier: 1, basePrice: 4, icon: '💎', desc: '高纯二氧化硅，光学与半导体产业原料' },
+  { id: 'titanium_ore', name: '钛矿石', tier: 1, basePrice: 6, icon: '💠', desc: '深层航天重金属矿物，高强度合金必备' },
+  { id: 'uranium_ore', name: '铀矿石', tier: 1, basePrice: 10, icon: '☢️', desc: '带有微弱绿光的放射性重核矿，核裂变燃料' },
+
+  // Tier 2: 初级加工品与板材 (50%~64% 加工增值)
+  { id: 'iron_plate', name: '铁板', tier: 2, basePrice: 9, icon: '🔩', desc: '经冶炼初轧成型的工业钢板' },
+  { id: 'copper_plate', name: '铜板', tier: 2, basePrice: 9, icon: '🪙', desc: '高导电电解铜板，精密导线主材' },
+  { id: 'steel_ingot', name: '钢锭', tier: 2, basePrice: 33, icon: '🧱', desc: '原煤与铁板渗碳精炼的高强度合金钢' },
+  { id: 'plastic', name: '塑料板', tier: 2, basePrice: 9, icon: '🧪', desc: '原油裂解产物，绝缘外壳与轻质基底' },
+  { id: 'glass', name: '高纯玻璃', tier: 2, basePrice: 12, icon: '🪞', desc: '石英晶化制成的超白透光特种玻璃' },
+  { id: 'titanium_alloy', name: '钛合金板', tier: 2, basePrice: 70, icon: '🛡️', desc: '耐极端高低温与强腐蚀的航空级钛钢' },
+  { id: 'enriched_uranium', name: '浓缩铀-235', tier: 2, basePrice: 47, icon: '🔋', desc: '通过离心富集的核燃料同位素' },
+
+  // Tier 3: 中级电子与精密构件 (55%~64% 加工增值)
+  { id: 'iron_gear', name: '铁齿轮', tier: 3, basePrice: 28, icon: '⚙️', desc: '高精度动力传动模组' },
+  { id: 'copper_wire', name: '铜导线', tier: 3, basePrice: 7, icon: '🧶', desc: '低阻抗信号与高压输电回路' },
+  { id: 'green_circuit', name: '电路板[绿卡]', tier: 3, basePrice: 47, icon: '🟩', desc: '标准逻辑印刷电路板，工业自动化的起点' },
+  { id: 'engine_unit', name: '内燃引擎', tier: 3, basePrice: 141, icon: '🏎️', desc: '高扭矩四冲程工业动力总成' },
+  { id: 'solar_cell', name: '光伏硅片', tier: 3, basePrice: 43, icon: '🎛️', desc: '石英还原制造的光电转换晶片' },
+  { id: 'battery', name: '化学蓄电池', tier: 3, basePrice: 43, icon: '🪫', desc: '酸锂储能电芯，提供平稳直流电源' },
+  { id: 'concrete', name: '特种混凝土', tier: 3, basePrice: 9, icon: '🏗️', desc: '石英与矿渣复合加固的重工业地基材' },
+
+  // Tier 4: 高级控制与自动化 (63%~66% 加工增值)
+  { id: 'red_circuit', name: '高级处理单元[红卡]', tier: 4, basePrice: 231, icon: '🟥', desc: '多核并行指令微处理器，负责复杂计算' },
+  { id: 'electric_engine', name: '电驱动机', tier: 4, basePrice: 411, icon: '⚡', desc: '无刷永磁高功率伺服电机' },
+  { id: 'construction_robot', name: '工程无人机', tier: 4, basePrice: 888, icon: '🚁', desc: '自动铺设建筑与快速抢修的自律飞行体' },
+  { id: 'logistic_robot', name: '物流搬运机', tier: 4, basePrice: 1175, icon: '🛸', desc: '全自动点对点物料空中转运终端' },
+  { id: 'uranium_fuel_cell', name: '铀燃料棒', tier: 4, basePrice: 132, icon: '🧪', desc: '高能量密度的安全核反应堆燃料总成' },
+  { id: 'fiber_optic', name: '超光速光纤', tier: 4, basePrice: 27, icon: '🌐', desc: '全反射光量子通信缆线' },
+
+  // Tier 5: 终极工业奇迹 (深空科技与终极巨构，终极构件达六万游戏币级，70% 加工增值)
+  { id: 'blue_circuit', name: '处理芯片[蓝卡]', tier: 5, basePrice: 1136, icon: '🟦', desc: '光刻纳米级量子门阵列电路' },
+  { id: 'quantum_cpu', name: '超弦量子计算机', tier: 5, basePrice: 4284, icon: '🔮', desc: '突破经典物理极限的行星级算力枢纽' },
+  { id: 'fusion_reactor_core', name: '聚变反应堆核心', tier: 5, basePrice: 8208, icon: '☀️', desc: '人工微型太阳托卡马克装置的核心约束腔' },
+  { id: 'antimatter_capsule', name: '反物质封印胶囊', tier: 5, basePrice: 28839, icon: '🌌', desc: '潘宁阱强磁场封印的纯净正电子与反质子' },
+  { id: 'dyson_sphere_component', name: '戴森球构件', tier: 5, basePrice: 60365, icon: '🪐', desc: '包裹恒星汲取无限能源的超宏观巨构组件' }
+];
+
+const INDUSTRY_RECIPES = [
+  // 熔炼炉配方 (smelter)
+  { id: 'iron_plate', name: '铁板', machine: 'smelter', inputs: { iron_ore: 2 }, output: 'iron_plate', count: 1, duration: 20 },
+  { id: 'copper_plate', name: '铜板', machine: 'smelter', inputs: { copper_ore: 2 }, output: 'copper_plate', count: 1, duration: 20 },
+  { id: 'steel_ingot', name: '钢锭', machine: 'smelter', inputs: { iron_plate: 2, coal: 1 }, output: 'steel_ingot', count: 1, duration: 30 },
+  { id: 'plastic', name: '塑料板', machine: 'smelter', inputs: { crude_oil: 2, coal: 1 }, output: 'plastic', count: 2, duration: 30 },
+  { id: 'glass', name: '高纯玻璃', machine: 'smelter', inputs: { quartz: 2 }, output: 'glass', count: 1, duration: 20 },
+  { id: 'titanium_alloy', name: '钛合金板', machine: 'smelter', inputs: { titanium_ore: 2, steel_ingot: 1 }, output: 'titanium_alloy', count: 1, duration: 40 },
+  { id: 'enriched_uranium', name: '浓缩铀-235', machine: 'smelter', inputs: { uranium_ore: 3 }, output: 'enriched_uranium', count: 1, duration: 50 },
+
+  // 组装机配方 (assembler)
+  { id: 'iron_gear', name: '铁齿轮', machine: 'assembler', inputs: { iron_plate: 2 }, output: 'iron_gear', count: 1, duration: 20 },
+  { id: 'copper_wire', name: '铜导线', machine: 'assembler', inputs: { copper_plate: 1 }, output: 'copper_wire', count: 2, duration: 15 },
+  { id: 'green_circuit', name: '电路板[绿卡]', machine: 'assembler', inputs: { iron_plate: 1, copper_wire: 3 }, output: 'green_circuit', count: 1, duration: 30 },
+  { id: 'engine_unit', name: '内燃引擎', machine: 'assembler', inputs: { steel_ingot: 1, iron_gear: 2 }, output: 'engine_unit', count: 1, duration: 60 },
+  { id: 'solar_cell', name: '光伏硅片', machine: 'assembler', inputs: { quartz: 1, copper_wire: 2, plastic: 1 }, output: 'solar_cell', count: 1, duration: 45 },
+  { id: 'battery', name: '化学蓄电池', machine: 'assembler', inputs: { copper_plate: 1, iron_plate: 1, plastic: 1 }, output: 'battery', count: 1, duration: 45 },
+  { id: 'concrete', name: '特种混凝土', machine: 'assembler', inputs: { iron_ore: 1, quartz: 2 }, output: 'concrete', count: 2, duration: 30 },
+  { id: 'red_circuit', name: '高级处理单元[红卡]', machine: 'assembler', inputs: { green_circuit: 2, plastic: 2, copper_wire: 4 }, output: 'red_circuit', count: 1, duration: 60 },
+  { id: 'electric_engine', name: '电驱动机', machine: 'assembler', inputs: { engine_unit: 1, green_circuit: 2, copper_wire: 2 }, output: 'electric_engine', count: 1, duration: 90 },
+  { id: 'construction_robot', name: '工程无人机', machine: 'assembler', inputs: { electric_engine: 1, green_circuit: 2, steel_ingot: 1 }, output: 'construction_robot', count: 1, duration: 120 },
+  { id: 'logistic_robot', name: '物流搬运机', machine: 'assembler', inputs: { electric_engine: 1, red_circuit: 1, titanium_alloy: 1 }, output: 'logistic_robot', count: 1, duration: 150 },
+  { id: 'uranium_fuel_cell', name: '铀燃料棒', machine: 'assembler', inputs: { enriched_uranium: 1, steel_ingot: 1 }, output: 'uranium_fuel_cell', count: 1, duration: 120 },
+  { id: 'fiber_optic', name: '超光速光纤', machine: 'assembler', inputs: { glass: 2, plastic: 1 }, output: 'fiber_optic', count: 2, duration: 60 },
+  { id: 'blue_circuit', name: '处理芯片[蓝卡]', machine: 'assembler', inputs: { red_circuit: 2, green_circuit: 4, plastic: 2 }, output: 'blue_circuit', count: 1, duration: 180 },
+  { id: 'quantum_cpu', name: '超弦量子计算机', machine: 'assembler', inputs: { blue_circuit: 2, fiber_optic: 4, titanium_alloy: 2 }, output: 'quantum_cpu', count: 1, duration: 300 },
+  { id: 'fusion_reactor_core', name: '聚变反应堆核心', machine: 'assembler', inputs: { quantum_cpu: 1, uranium_fuel_cell: 2, titanium_alloy: 4 }, output: 'fusion_reactor_core', count: 1, duration: 600 },
+  { id: 'antimatter_capsule', name: '反物质封印胶囊', machine: 'assembler', inputs: { fusion_reactor_core: 1, quantum_cpu: 2, enriched_uranium: 4 }, output: 'antimatter_capsule', count: 1, duration: 900 },
+  { id: 'dyson_sphere_component', name: '戴森球构件', machine: 'assembler', inputs: { antimatter_capsule: 1, solar_cell: 10, titanium_alloy: 8, blue_circuit: 5 }, output: 'dyson_sphere_component', count: 1, duration: 1800 }
+];
+
+function colToLetters(col) {
+  if (col <= 26) return String.fromCharCode(64 + col);
+  const first = String.fromCharCode(64 + Math.floor((col - 1) / 26));
+  const second = String.fromCharCode(65 + ((col - 1) % 26));
+  return first + second;
+}
+
+function findIndustryItem(q) {
+  if (!q || typeof q !== 'string') return null;
+  const key = q.trim().toLowerCase();
+  let found = INDUSTRY_ITEMS.find((it) => it.id.toLowerCase() === key || it.name.toLowerCase() === key);
+  if (found) return found;
+  found = INDUSTRY_ITEMS.find((it) => it.name.toLowerCase().includes(key) || key.includes(it.name.toLowerCase()));
+  if (found) return found;
+  return INDUSTRY_ITEMS.find((it) => it.id.toLowerCase().includes(key));
+}
+
+function findIndustryRecipe(q) {
+  if (!q || typeof q !== 'string') return null;
+  const key = q.trim().toLowerCase();
+  let found = INDUSTRY_RECIPES.find((r) => r.id.toLowerCase() === key || r.name.toLowerCase() === key);
+  if (found) return found;
+  found = INDUSTRY_RECIPES.find((r) => r.name.toLowerCase().includes(key) || key.includes(r.name.toLowerCase()));
+  return found || null;
+}
+
+function drawIndustryHeader(ctx, view, accent = '#e57e25') {
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.textAlign = 'left';
+  roundedRect(ctx, 36, 24, 1528, 76, 8);
+  ctx.fillStyle = 'rgba(14, 18, 22, 0.88)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = accent;
+  ctx.fillRect(58, 43, 6, 38);
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 32px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(view.title || '🏭 异星工业复合体 · 自动化生产矩阵', 82, 65, 950);
+
+  ctx.fillStyle = '#c8d0cd';
+  ctx.font = '16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(view.subtitle || '自动化流水线与深空制造', 82, 88, 950);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#f3c969';
+  ctx.font = '700 20px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  const displayCoins = view.coins || (view.industryScene && view.industryScene.coins) || (view.industryMarketScene && view.industryMarketScene.coins) || 0;
+  ctx.fillText(`💰 现金: ${displayCoins} 游戏币`, 1530, 68);
+
+  ctx.restore();
+}
+
+function drawIndustryScene(ctx, view) {
+  const scene = view.industryScene || {};
+  drawIndustryHeader(ctx, view, '#e57e25');
+
+  // Left/Center: Factory Grid Canvas (X = 36, Y = 116, W = 1130, H = 1054)
+  const gridBoxX = 36, gridBoxY = 116, gridBoxW = 1130, gridBoxH = 1054;
+  roundedRect(ctx, gridBoxX, gridBoxY, gridBoxW, gridBoxH, 10);
+  ctx.fillStyle = 'rgba(15, 19, 24, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Subheader banner in factory grid
+  roundedRect(ctx, gridBoxX + 12, gridBoxY + 12, gridBoxW - 24, 38, 6);
+  ctx.fillStyle = 'rgba(229, 126, 37, 0.12)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.3)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#e57e25';
+  ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('📐【自动化流水线阵列 · 工业地块实景】', gridBoxX + 24, gridBoxY + 36);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#cbd5e0';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`已解锁: ${scene.unlockedTiles || 100}/900 格 (${scene.unlockedCols || 10}×${scene.unlockedRows || 10})`, gridBoxX + gridBoxW - 24, gridBoxY + 36);
+  ctx.textAlign = 'left';
+
+  // Grid Rendering
+  const cols = Math.min(30, Math.max(10, scene.unlockedCols || 10));
+  const rows = Math.min(30, Math.max(10, scene.unlockedRows || 10));
+  const tileStartX = gridBoxX + 20;
+  const tileStartY = gridBoxY + 60;
+  const availW = gridBoxW - 40;
+  const availH = gridBoxH - 80;
+  const tileW = Math.floor(availW / cols);
+  const tileH = Math.floor(availH / rows);
+  const isDenseGrid = cols > 20 || rows > 20;
+
+  let unlockedMap = scene.unlockedMap || {};
+  if (!unlockedMap || Object.keys(unlockedMap).length === 0) {
+    unlockedMap = {};
+    const defaultCols = Math.min(30, Math.max(10, scene.unlockedCols || 10));
+    const defaultRows = Math.min(30, Math.max(10, scene.unlockedRows || 10));
+    for (let x = 1; x <= defaultCols; x++) {
+      for (let y = 1; y <= defaultRows; y++) {
+        unlockedMap[`${x},${y}`] = true;
+      }
+    }
+  }
+  const machines = scene.machines || {};
+  const veins = scene.veins || [];
+  const veinMap = {};
+  veins.forEach((v) => { veinMap[v.coord || `${v.x},${v.y}`] = v; });
+
+  const machineDefMap = {
+    miner: { name: '矿机', icon: '⛏️', color: '#ecc94b', bg: 'rgba(236, 201, 75, 0.22)' },
+    conveyor: { name: '皮带', icon: '', color: '#a0aec0', bg: 'rgba(74, 85, 104, 0.45)' },
+    filter_conveyor: { name: '筛选', icon: '⎇', color: '#ed8936', bg: 'rgba(237, 137, 54, 0.3)' },
+    inverse_filter_conveyor: { name: '反筛', icon: '⧡', color: '#dd6b20', bg: 'rgba(221, 107, 32, 0.3)' },
+    router: { name: '路由', icon: '🔀', color: '#38b2ac', bg: 'rgba(56, 178, 172, 0.25)' },
+    crossing: { name: '交叉', icon: '➕', color: '#9f7aea', bg: 'rgba(159, 122, 234, 0.25)' },
+    smelter: { name: '熔炉', icon: '🔥', color: '#e53e3e', bg: 'rgba(229, 62, 62, 0.25)' },
+    assembler: { name: '组装', icon: '⚙️', color: '#3182ce', bg: 'rgba(49, 130, 206, 0.25)' },
+    warehouse: { name: '仓库', icon: '📦', color: '#319795', bg: 'rgba(49, 151, 149, 0.25)' },
+    exporter: { name: '终端', icon: '🛸', color: '#805ad5', bg: 'rgba(128, 90, 213, 0.28)' },
+    generator: { name: '电站', icon: '⚡', color: '#d69e2e', bg: 'rgba(214, 158, 46, 0.25)' },
+    solar_panel: { name: '光伏', icon: '☀️', color: '#4299e1', bg: 'rgba(66, 153, 225, 0.25)' }
+  };
+
+  const veinColorMap = {
+    iron_ore: { name: '铁矿', color: '#a0aec0', border: '#cbd5e0' },
+    copper_ore: { name: '铜矿', color: '#ed8936', border: '#f6ad55' },
+    coal: { name: '原煤', color: '#4a5568', border: '#718096' },
+    crude_oil: { name: '原油', color: '#2d3748', border: '#4a5568' },
+    quartz: { name: '石英', color: '#81e6d9', border: '#b2f5ea' },
+    titanium_ore: { name: '钛矿', color: '#63b3ed', border: '#90cdf4' },
+    uranium_ore: { name: '铀矿', color: '#48bb78', border: '#68d391' }
+  };
+
+  // Pass 1: Grid Tiles and Veins
+  for (let r = 1; r <= rows; r++) {
+    for (let c = 1; c <= cols; c++) {
+      const x = tileStartX + (c - 1) * tileW;
+      const y = tileStartY + (r - 1) * tileH;
+      const coordKey = `${c},${r}`;
+      const isUnlocked = Boolean(unlockedMap[coordKey]) || Boolean(machines[coordKey]) || (c <= 10 && r <= 10);
+      const coordLabel = `${colToLetters(c)}${r}`;
+
+      roundedRect(ctx, x + 1, y + 1, tileW - 2, tileH - 2, isDenseGrid ? 2 : 4);
+
+      if (!isUnlocked) {
+        ctx.fillStyle = 'rgba(12, 15, 18, 0.85)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+        ctx.font = isDenseGrid ? '8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '10px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('🔒', x + tileW / 2, y + tileH / 2 + (isDenseGrid ? 2 : 3));
+        ctx.textAlign = 'left';
+        continue;
+      }
+
+      ctx.fillStyle = 'rgba(24, 30, 38, 0.9)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.font = isDenseGrid ? '700 7.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 9px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(coordLabel, x + (isDenseGrid ? 2 : 3), y + (isDenseGrid ? 8 : 10));
+
+      const vein = veinMap[coordKey];
+      if (vein) {
+        const vDef = veinColorMap[vein.type] || { name: '矿脉', color: '#e2e8f0', border: '#edf2f7' };
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(x + tileW / 2, y + tileH / 2, Math.min(tileW, tileH) * 0.32, 0, Math.PI * 2);
+        ctx.fillStyle = hexToRgba(vDef.color, 0.25);
+        ctx.fill();
+        ctx.strokeStyle = hexToRgba(vDef.border, 0.6);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = vDef.color;
+        ctx.font = isDenseGrid ? '700 7.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 9px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(vDef.name, x + tileW / 2, y + tileH - (isDenseGrid ? 2 : 4));
+        ctx.textAlign = 'left';
+      }
+    }
+  }
+
+  // Pass 2: Machines Layer (Unified 1x1 & 2x2 Centered Rendering)
+  for (let r = 1; r <= rows; r++) {
+    for (let c = 1; c <= cols; c++) {
+      const coordKey = `${c},${r}`;
+      if (!unlockedMap[coordKey] && !machines[coordKey] && !(c <= 10 && r <= 10)) continue;
+      const m = machines[coordKey];
+      if (!m || m.isPart) continue;
+
+      const x = tileStartX + (c - 1) * tileW;
+      const y = tileStartY + (r - 1) * tileH;
+      const is2x2 = Boolean(m.size === '2x2' || m.type === 'exporter' || m.type === 'adv_assembler' || m.w === 2 || (m.type === 'warehouse' && m.capacity > 1000));
+      const mDef = machineDefMap[m.type] || { name: m.type, icon: '⚙️', color: '#e2e8f0', bg: 'rgba(255, 255, 255, 0.15)' };
+      const boxW = is2x2 ? (tileW * 2 - (isDenseGrid ? 4 : 6)) : (tileW - (isDenseGrid ? 4 : 6));
+      const boxH = is2x2 ? (tileH * 2 - (isDenseGrid ? 4 : 6)) : (tileH - (isDenseGrid ? 4 : 6));
+      const centerX = is2x2 ? (x + tileW) : (x + tileW / 2);
+      const centerY = is2x2 ? (y + tileH) : (y + tileH / 2);
+
+      roundedRect(ctx, x + (isDenseGrid ? 2 : 3), y + (isDenseGrid ? 2 : 3), boxW, boxH, isDenseGrid ? (is2x2 ? 4 : 2) : (is2x2 ? 6 : 4));
+      ctx.fillStyle = mDef.bg;
+      ctx.fill();
+      ctx.strokeStyle = mDef.color;
+      ctx.lineWidth = is2x2 ? 2 : 1.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      if (m.type === 'conveyor' || m.type === 'filter_conveyor' || m.type === 'inverse_filter_conveyor') {
+        const dirSymbols = { '^': '▲', 'v': '▼', '<': '◄', '>': '►' };
+        const arrow = dirSymbols[m.dir] || '►';
+        ctx.fillStyle = (m.type === 'inverse_filter_conveyor' || m.filterMode === 'inverse') ? '#dd6b20' : (m.type === 'filter_conveyor' || m.filter ? '#ed8936' : '#f6e05e');
+        ctx.font = isDenseGrid ? '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(arrow, centerX, centerY + (isDenseGrid ? 2 : 3));
+
+        if (m.type === 'filter_conveyor' || m.type === 'inverse_filter_conveyor' || m.filter) {
+          const isInv = (m.type === 'inverse_filter_conveyor' || m.filterMode === 'inverse');
+          const targetDest = m.filterTarget || (isInv ? 'side' : 'front');
+          let badge = isInv ? '⧡反' : '⎇筛';
+          if (m.filter) {
+            const fItem = findIndustryItem(m.filter) || { name: m.filter };
+            badge = `${fItem.name.slice(0, 2)}➔${targetDest === 'front' ? '前' : '侧'}`;
+          }
+          const badgeH = isDenseGrid ? 9 : 12;
+          roundedRect(ctx, x + 2, y + 2, tileW - 4, badgeH, 2);
+          ctx.fillStyle = isInv ? 'rgba(221, 107, 32, 0.92)' : 'rgba(237, 137, 54, 0.92)';
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = isDenseGrid ? '700 6.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 7.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+          ctx.fillText(badge, centerX, y + (isDenseGrid ? 8 : 11));
+
+          const frontDir = m.dir || '>';
+          const perpDirs = (frontDir === '>' || frontDir === '<') ? ['v', '^'] : ['>', '<'];
+          const sDir = m.sideDir || perpDirs[0];
+          const sArrow = dirSymbols[sDir] || '▼';
+          let saX = centerX, saY = centerY;
+          const sOffset = isDenseGrid ? 8 : 12;
+          if (sDir === 'v') saY += sOffset;
+          else if (sDir === '^') saY -= (isDenseGrid ? 6 : 8);
+          else if (sDir === '>') saX += sOffset;
+          else if (sDir === '<') saX -= sOffset;
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+          ctx.font = isDenseGrid ? '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 10px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+          ctx.fillText(sArrow, saX, saY);
+        }
+
+        const bufCnt = Object.values(m.buffer || {}).reduce((s, c) => s + c, 0);
+        if (bufCnt > 0) {
+          ctx.fillStyle = '#68d391';
+          ctx.font = isDenseGrid ? '700 7.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 9px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+          ctx.fillText(`+${bufCnt}`, centerX, y + tileH - (isDenseGrid ? 2 : 4));
+        }
+      } else {
+        const dirSymbols = { '^': '▲', 'v': '▼', '<': '◄', '>': '►' };
+        const mDir = m.dir || '>';
+        const outArrow = dirSymbols[mDir] || '►';
+
+        if (['smelter', 'assembler', 'adv_assembler', 'warehouse', 'generator', 'miner', 'exporter'].includes(m.type)) {
+          let pipX = centerX, pipY = centerY;
+          const pipPad = isDenseGrid ? (is2x2 ? 6 : 4) : (is2x2 ? 8 : 6);
+          if (mDir === '>') pipX = x + (is2x2 ? tileW * 2 : tileW) - pipPad;
+          else if (mDir === '<') pipX = x + pipPad;
+          else if (mDir === '^') pipY = y + pipPad;
+          else if (mDir === 'v') pipY = y + (is2x2 ? tileH * 2 : tileH) - pipPad;
+
+          ctx.save();
+          ctx.fillStyle = '#48bb78';
+          ctx.font = isDenseGrid ? (is2x2 ? '700 10px' : '700 8px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : (is2x2 ? '700 13px' : '700 10px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+          ctx.fillText(outArrow, pipX, pipY);
+          ctx.restore();
+        }
+
+        ctx.fillStyle = '#ffffff';
+        ctx.font = isDenseGrid ? (is2x2 ? '18px' : '11px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : (is2x2 ? '24px' : '14px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(mDef.icon, centerX, centerY - (isDenseGrid ? (is2x2 ? 4 : 1) : (is2x2 ? 6 : 2)));
+
+        ctx.fillStyle = mDef.color;
+        ctx.font = isDenseGrid ? (is2x2 ? '700 8px' : '700 7px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : (is2x2 ? '700 11px' : '700 9px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        let label = mDef.name;
+        if (m.type === 'exporter') label = '[2x2]终端';
+        else if (m.type === 'adv_assembler' || (m.type === 'assembler' && is2x2)) label = '[2x2]组装';
+        else if (m.type === 'warehouse' && is2x2) label = '[2x2]巨构仓';
+        if (m.recipe) {
+          const rItem = findIndustryRecipe(m.recipe);
+          if (rItem) label = rItem.name.slice(0, 3);
+        }
+        if (['smelter', 'assembler', 'adv_assembler', 'warehouse', 'generator'].includes(m.type)) {
+          label = `${label}${outArrow}`;
+        }
+        ctx.fillText(label, centerX, is2x2 ? (centerY + (isDenseGrid ? 9 : 13)) : (y + tileH - (isDenseGrid ? 3 : 5)));
+
+        // 生产与输出缓冲区存量指示
+        const outBufCnt = Object.values(m.outBuffer || {}).reduce((s, c) => s + c, 0);
+        const inBufCnt = Object.values(m.buffer || {}).reduce((s, c) => s + c, 0);
+        const bRight = x + (is2x2 ? tileW * 2 : tileW) - (isDenseGrid ? 8 : 12);
+        if (outBufCnt > 0) {
+          ctx.fillStyle = '#68d391';
+          ctx.font = isDenseGrid ? '700 7px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+          ctx.fillText(`▲${outBufCnt}`, bRight, y + (isDenseGrid ? 7 : 9));
+        } else if (inBufCnt > 0) {
+          ctx.fillStyle = '#63b3ed';
+          ctx.font = isDenseGrid ? '700 7px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+          ctx.fillText(`▼${inBufCnt}`, x + (isDenseGrid ? 8 : 12), y + (isDenseGrid ? 7 : 9));
+        }
+      }
+      ctx.textAlign = 'left';
+    }
+  }
+
+  // Right Side HUD Console
+  const hudX = 1184, hudY = 116, hudW = 380, hudH = 1054;
+  roundedRect(ctx, hudX, hudY, hudW, hudH, 10);
+  ctx.fillStyle = 'rgba(15, 19, 24, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  let curCardY = hudY + 16;
+  const cardPad = 14;
+  const innerCardW = hudW - 28;
+
+  // 1. Power Network Card
+  const powerW = scene.powerGen || 0;
+  const powerNeed = scene.powerCons || 0;
+  const powerRatio = powerNeed > 0 ? Math.min(1.0, powerW / powerNeed) : 1.0;
+  const powerPct = Math.round(powerRatio * 100);
+
+  roundedRect(ctx, hudX + cardPad, curCardY, innerCardW, 160, 8);
+  ctx.fillStyle = 'rgba(25, 32, 42, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.3)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#ecc94b';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('⚡ 工业电网核心监控', hudX + cardPad + 14, curCardY + 28);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`总发电量: ${powerW} W   |   总耗电量: ${powerNeed} W`, hudX + cardPad + 14, curCardY + 54);
+
+  roundedRect(ctx, hudX + cardPad + 14, curCardY + 68, innerCardW - 28, 16, 4);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.fill();
+
+  const barFillW = Math.max(4, Math.floor((innerCardW - 28) * powerRatio));
+  roundedRect(ctx, hudX + cardPad + 14, curCardY + 68, barFillW, 16, 4);
+  ctx.fillStyle = powerRatio >= 1.0 ? '#48bb78' : (powerRatio >= 0.5 ? '#ecc94b' : '#e53e3e');
+  ctx.fill();
+
+  ctx.fillStyle = powerRatio >= 1.0 ? '#68d391' : '#f6e05e';
+  ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`电网负载满足率: ${powerPct}% (${powerRatio >= 1.0 ? '满负荷极速运转' : '低电压降速运转'})`, hudX + cardPad + 14, curCardY + 104);
+
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💡 火力发电机需消耗原煤(+80W)，太阳能电板零消耗(+40W)', hudX + cardPad + 14, curCardY + 128);
+
+  curCardY += 174;
+
+  // 2. Production, Consumption & Logistics Output Card
+  roundedRect(ctx, hudX + cardPad, curCardY, innerCardW, 218, 8);
+  ctx.fillStyle = 'rgba(25, 32, 42, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(128, 90, 213, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#b794f4';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('⚙️ 设备生产·消耗·输出综合监视', hudX + cardPad + 14, curCardY + 28);
+
+  ctx.fillStyle = '#f3c969';
+  ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  const exportedItems = scene.stats && scene.stats.totalExportedItems ? scene.stats.totalExportedItems : (scene.stats && scene.stats.totalExportedCoins ? scene.stats.totalExportedCoins : 0);
+  ctx.fillText(`🛸 终端输出入库: ${exportedItems} 件   |   📦 庄园主仓自动受料`, hudX + cardPad + 14, curCardY + 52);
+
+  // Left Column: 生产产出 (Produced)
+  ctx.fillStyle = '#68d391';
+  ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🟢 主要生产产出:', hudX + cardPad + 14, curCardY + 76);
+
+  const topProduced = Object.entries((scene.stats && scene.stats.totalProduced) || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3);
+
+  if (topProduced.length > 0) {
+    topProduced.forEach((entry, i) => {
+      const it = findIndustryItem(entry[0]) || { name: entry[0], icon: '📦' };
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.icon} ${it.name}: ${entry[1]} 件`, hudX + cardPad + 14, curCardY + 98 + i * 20);
+    });
+  } else {
+    ctx.fillStyle = '#718096';
+    ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('暂无产出记录', hudX + cardPad + 14, curCardY + 98);
+  }
+
+  // Right Column: 原料消耗 (Consumed)
+  ctx.fillStyle = '#fc8181';
+  ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🔴 主要原料消耗:', hudX + cardPad + 185, curCardY + 76);
+
+  const topConsumed = Object.entries((scene.stats && scene.stats.totalConsumed) || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3);
+
+  if (topConsumed.length > 0) {
+    topConsumed.forEach((entry, i) => {
+      const it = findIndustryItem(entry[0]) || { name: entry[0], icon: '🔥' };
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.icon} ${it.name}: ${entry[1]} 件`, hudX + cardPad + 185, curCardY + 98 + i * 20);
+    });
+  } else {
+    ctx.fillStyle = '#718096';
+    ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('暂无原料消耗', hudX + cardPad + 185, curCardY + 98);
+  }
+
+  // Bottom Tip & Separator
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.fillRect(hudX + cardPad + 14, curCardY + 162, innerCardW - 28, 1);
+
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💡 物流终端机直运庄园主仓库，可在【.仓库】查验或大盘变现', hudX + cardPad + 14, curCardY + 182);
+  ctx.fillText('🔀 筛选传送带支持前/侧分流，反向筛选器排除杂质保障纯度', hudX + cardPad + 14, curCardY + 202);
+
+  curCardY += 232;
+
+  // 3. Storage Cache Card
+  roundedRect(ctx, hudX + cardPad, curCardY, innerCardW, 190, 8);
+  ctx.fillStyle = 'rgba(25, 32, 42, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(72, 187, 120, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#68d391';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('📦 庄园仓储 · 工业物资储备', hudX + cardPad + 14, curCardY + 28);
+
+  const storageItems = Object.entries(scene.storage || {}).filter(e => e[1] > 0);
+  if (storageItems.length > 0) {
+    storageItems.slice(0, 6).forEach((entry, i) => {
+      const it = findIndustryItem(entry[0]) || { name: entry[0], icon: '📦' };
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.icon} ${it.name}: ${entry[1]}`, hudX + cardPad + 14 + (i % 2) * 170, curCardY + 56 + Math.floor(i / 2) * 24);
+    });
+    if (storageItems.length > 6) {
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`...以及其他 ${storageItems.length - 6} 种物料（输入【.仓库】查看全部库存）`, hudX + cardPad + 14, curCardY + 138);
+    }
+  } else {
+    ctx.fillStyle = '#718096';
+    ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('庄园仓库暂无工业库存，可由采矿机与物流终端产出。', hudX + cardPad + 14, curCardY + 58);
+  }
+
+  ctx.fillStyle = '#ecc94b';
+  ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💡 产物已统一收纳于庄园仓库，可在【.仓库】查验或在大盘变现', hudX + cardPad + 14, curCardY + 168);
+
+  curCardY += 204;
+
+  // 4. Land & Expansion Card
+  roundedRect(ctx, hudX + cardPad, curCardY, innerCardW, 140, 8);
+  ctx.fillStyle = 'rgba(25, 32, 42, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(66, 153, 225, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#63b3ed';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('📐 工业地皮与规模扩建', hudX + cardPad + 14, curCardY + 28);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`当前地皮: ${scene.unlockedTiles || 100} / 900 格 (${Math.round(((scene.unlockedTiles || 100) / 900) * 100)}%)`, hudX + cardPad + 14, curCardY + 54);
+  ctx.fillText(`单格扩建价格: ${scene.nextPrice || 100} 币`, hudX + cardPad + 14, curCardY + 76);
+  ctx.fillText(`5×5 批量扩建价格: ${scene.batchCost || 2500} 币 (一次25格)`, hudX + cardPad + 14, curCardY + 98);
+
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💡 扩建指令: .工业 扩建 B11 | .工业 扩建 5x5', hudX + cardPad + 14, curCardY + 122);
+
+  curCardY += 154;
+
+  // 5. Quick Terminal Commands
+  roundedRect(ctx, hudX + cardPad, curCardY, innerCardW, Math.max(80, hudH - (curCardY - hudY) - 16), 8);
+  ctx.fillStyle = 'rgba(25, 32, 42, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.3)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#ed8936';
+  ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🕹️ 常用工业控制指令', hudX + cardPad + 14, curCardY + 26);
+
+  const tips = [
+    '· 建造: .工业 建造 挖矿机 A1 R',
+    '· 传送: .工业 铺设 传送带 A1 A5 R',
+    '· 筛选: .工业 筛选 A3 铁矿 侧 (前/侧分流)',
+    '· 反筛: .工业 反向筛选 A3 煤炭 侧 (杂质排除)',
+    '· 拆除: .工业 拆除 A1 或 框选拆除 A1 C3',
+    '· 配方: .工业 配方 B1 铁板 | 升级: .工业 升级 A1',
+    '· 市场: .工业 市场 (大宗期货/2x反投机)'
+  ];
+  tips.forEach((t, i) => {
+    ctx.fillStyle = '#cbd5e0';
+    ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(t, hudX + cardPad + 14, curCardY + 48 + i * 20);
+  });
+}
+
+function drawIndustryMarketScene(ctx, view) {
+  const scene = view.industryMarketScene || {};
+  drawIndustryHeader(ctx, view, '#e57e25');
+
+  // Top Index & Warning Notice Bar
+  roundedRect(ctx, 36, 116, 1528, 84, 8);
+  ctx.fillStyle = 'rgba(16, 22, 30, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  const trendSign = (scene.indexDiff || 0) >= 0 ? '+' : '';
+  const trendIcon = (scene.indexDiff || 0) >= 0 ? '📈' : '📉';
+  ctx.fillText(`⏰ 交易周期: #${scene.epoch || 1}   |   倒计时: ${scene.countdown || '30:00'}   |   🏢 重工业综合指数: ${scene.indexMult || 1.0}x (${trendSign}${scene.indexDiff || 0}%)${trendIcon}   |   现金: ${scene.coins || 0} 币`, 58, 144);
+
+  ctx.fillStyle = '#f6ad55';
+  ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🚫【反投机倒把机制】为保护自主制造业，大宗商品购入价格强制为当前基准市价 200%（2倍）！直接买进转卖将立即损失 50% 本金。', 58, 178);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#90cdf4';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('指令：.工业 市场 买入 <物品> <数量> | .工业 市场 卖出 <物品> <数量>', 1540, 178);
+  ctx.textAlign = 'left';
+
+  // 5 Tier Commodity Columns
+  const colW = 296;
+  const colH = 950;
+  const gap = 12;
+  const startX = 36;
+  const startY = 216;
+
+  const tierConfigs = [
+    { tier: 1, title: 'Tier 1 生矿化工', icon: '⛏️', color: '#a0aec0', bg: 'rgba(160, 174, 192, 0.12)' },
+    { tier: 2, title: 'Tier 2 基础板材', icon: '🔩', color: '#ed8936', bg: 'rgba(237, 137, 54, 0.12)' },
+    { tier: 3, title: 'Tier 3 精密构件', icon: '⚙️', color: '#48bb78', bg: 'rgba(72, 187, 120, 0.12)' },
+    { tier: 4, title: 'Tier 4 控制机体', icon: '🤖', color: '#e53e3e', bg: 'rgba(229, 62, 62, 0.12)' },
+    { tier: 5, title: 'Tier 5 终极巨构', icon: '🪐', color: '#9f7aea', bg: 'rgba(159, 122, 234, 0.12)' }
+  ];
+
+  const items = scene.items || [];
+  const storage = scene.storage || {};
+
+  tierConfigs.forEach((tConfig, idx) => {
+    const cX = startX + idx * (colW + gap);
+    roundedRect(ctx, cX, startY, colW, colH, 8);
+    ctx.fillStyle = 'rgba(16, 20, 26, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = tConfig.color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    roundedRect(ctx, cX + 8, startY + 8, colW - 16, 38, 6);
+    ctx.fillStyle = tConfig.bg;
+    ctx.fill();
+    ctx.strokeStyle = tConfig.color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = tConfig.color;
+    ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`${tConfig.icon} ${tConfig.title}`, cX + 16, startY + 32);
+
+    const tierItems = items.filter(it => it.tier === tConfig.tier);
+    const rowH = 118;
+    const rowStartY = startY + 54;
+
+    tierItems.forEach((it, rIdx) => {
+      const rY = rowStartY + rIdx * (rowH + 6);
+      roundedRect(ctx, cX + 8, rY, colW - 16, rowH, 6);
+      ctx.fillStyle = 'rgba(24, 30, 40, 0.75)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.icon || '📦'} ${it.name}`, cX + 16, rY + 24);
+
+      const stock = storage[it.id] || 0;
+      ctx.textAlign = 'right';
+      ctx.fillStyle = stock > 0 ? '#68d391' : '#718096';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`库存: ${stock}`, cX + colW - 18, rY + 24);
+      ctx.textAlign = 'left';
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`市价: ${it.price} 币`, cX + 16, rY + 50);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = it.isUp ? '#48bb78' : '#e53e3e';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.trendStr || '+0%'} ${it.isUp ? '▲' : '▼'}`, cX + colW - 18, rY + 50);
+      ctx.textAlign = 'left';
+
+      roundedRect(ctx, cX + 14, rY + 62, colW - 28, 24, 4);
+      ctx.fillStyle = 'rgba(237, 137, 54, 0.18)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(237, 137, 54, 0.4)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f6ad55';
+      ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`购入: ${it.buyPrice} 币 (200%反投机)`, cX + 20, rY + 79);
+
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(it.desc || '', cX + 16, rY + 104, colW - 32);
+    });
+  });
+}
+
+function drawIndustryTutorialScene(ctx, view) {
+  drawIndustryHeader(ctx, view, '#4299e1');
+
+  // Top banner: Core Summary
+  const topY = 116;
+  roundedRect(ctx, 36, topY, 1528, 48, 8);
+  ctx.fillStyle = 'rgba(18, 24, 32, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(66, 153, 225, 0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#63b3ed';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💡 工业核心循环：开采矿脉 -> 传送带物流网络 -> 高炉冶炼与精密组装 -> 物流终端入库 -> 交易所变现与戴森球巨构！', 56, topY + 30);
+
+  // 4 Quadrants: 2 columns x 2 rows
+  const qW = 752;
+  const qH = 444;
+  const gap = 24;
+
+  const sections = [
+    {
+      title: '⛏️ 园区开拓与地块坐标 (Expansion & Coordinates)',
+      color: '#4299e1',
+      bg: 'rgba(66, 153, 225, 0.12)',
+      badge: '第一阶段 · 基石',
+      items: [
+        { label: '园区规模与规格', desc: '初始 10×10（100格），最大可扩建至 30×30（900格）。地下蕴藏铁、铜、原煤、石油等丰富矿脉。' },
+        { label: '工业坐标系统', desc: '采用 [列号A~AD][行号1~30] 棋盘坐标定位（如 A1、B12、Z20、AD30）。' },
+        { label: '单格开拓指令', desc: '【.工业 扩建 <坐标>】如【.工业 扩建 B11】，按当前阶梯地价单独解锁该格。' },
+        { label: '5×5 批量开拓', desc: '【.工业 扩建 5x5】（或【.工业 扩建 批量】），一键顺次开拓 25 格，省时省心！' },
+        { label: '阶梯递增地价', desc: '基础地价 100 币/格。每累计扩建满 25 格，后续地块单价递增 15%（100 -> 115 -> 132...）。' }
+      ]
+    },
+    {
+      title: '🏗️ 设施建造与物流朝向 (Machinery & Logistics)',
+      color: '#ed8936',
+      bg: 'rgba(237, 137, 54, 0.12)',
+      badge: '第二阶段 · 流水线',
+      items: [
+        { label: '设施建造指令', desc: '【.工业 建造 <建筑> <坐标> [朝向]】如【.工业 建造 挖矿机 A1 R】。' },
+        { label: '全向朝向支持', desc: '支持 上下左右、UDLR、^v<> 及 东南西北，朝向严格决定机器吐出产物的出口方向。' },
+        { label: '直线批量铺设', desc: '【.工业 铺设 传送带 A1 A5 R】可在水平或垂直直线上批量铺设传送带（仅20币/格）。' },
+        { label: '物流终端出货', desc: '【.工业 建造 物流终端机 D1】产线终点设备，自动将输送到达的工业成品打包汇入庄园总仓库！' },
+        { label: '100% 全额回收', desc: '【.工业 拆除 <坐标>】100% 全额退还建筑金币，机器内部缓冲物料无损转移至庄园总仓库。' }
+      ]
+    },
+    {
+      title: '📋 蓝图共享与专利分成 (Blueprints & Royalties)',
+      color: '#9f7aea',
+      bg: 'rgba(159, 122, 234, 0.12)',
+      badge: '第三阶段 · 工业图纸',
+      items: [
+        { label: '框选保存蓝图', desc: '【.工业 蓝图 保存 <名称> <左上> <右下>】如【.工业 蓝图 保存 铁板冶炼线 A1 C3】。' },
+        { label: '生成分享代码', desc: '【.工业 蓝图 导出 <名称>】生成轻量 Base64 蓝图代码【BP:xxxx】，支持跨群粘贴分享。' },
+        { label: '一键导入蓝图', desc: '【.工业 蓝图 导入 <代码>】直接解析并安全收纳至个人蓝图库，查验设备与尺寸。' },
+        { label: '快速施工部署', desc: '【.工业 蓝图 部署 <名称> <起点>】自动核验地皮与建造成本，一键平铺整条流水线！' },
+        { label: '💰 10%专利分成', desc: '其他工友每次部署你的蓝图，系统自动向原创作者发放 10% 专利金币（单次100~5000币）！' }
+      ]
+    },
+    {
+      title: '📊 大宗期货交易所与防投机 (Market & Economy)',
+      color: '#48bb78',
+      bg: 'rgba(72, 187, 120, 0.12)',
+      badge: '第四阶段 · 财富收割',
+      items: [
+        { label: '期货大盘看板', desc: '【.工业 市场】查看 32 种大宗商品 5 大梯队行情看板，每 30 分钟轮动一期，指数波动 ±38%。' },
+        { label: '自主产出套现', desc: '【.工业 市场 卖出 <物品> <数量>】按当前市价变现。工业品作为耐用无机物在仓库中永久零陈化！' },
+        { label: '🚫 200%反投机', desc: '大宗市场采购原料单价强制为当前市价的 200%（2倍）！买入即亏损 50% 本金，严禁投机倒把。' },
+        { label: '高附加值加工', desc: '各级工序享有 50%~75% 丰厚毛利，从 3 币矿石层层装配至 60,365 币戴森球构件，利润超万倍！' },
+        { label: '仓储全面统一', desc: '所有产物均汇入庄园总仓库，输入【.仓库】可一并查看农牧工全部物资，双向查验互通。' }
+      ]
+    }
+  ];
+
+  sections.forEach((sec, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const sX = 36 + col * (qW + gap);
+    const sY = 176 + row * (qH + gap);
+
+    roundedRect(ctx, sX, sY, qW, qH, 10);
+    ctx.fillStyle = 'rgba(15, 20, 26, 0.92)';
+    ctx.fill();
+    ctx.strokeStyle = sec.color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Section Header Bar
+    roundedRect(ctx, sX + 12, sY + 12, qW - 24, 44, 6);
+    ctx.fillStyle = sec.bg;
+    ctx.fill();
+    ctx.strokeStyle = sec.color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = sec.color;
+    ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(sec.title, sX + 24, sY + 40);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '600 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(sec.badge, sX + qW - 24, sY + 39);
+    ctx.textAlign = 'left';
+
+    // Items List
+    const startItemY = sY + 68;
+    const itemH = 70;
+    sec.items.forEach((item, iIdx) => {
+      const itY = startItemY + iIdx * itemH;
+      roundedRect(ctx, sX + 12, itY, qW - 24, 62, 6);
+      ctx.fillStyle = 'rgba(24, 30, 40, 0.7)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = sec.color;
+      ctx.fillRect(sX + 20, itY + 16, 4, 30);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(item.label, sX + 32, itY + 28);
+
+      ctx.fillStyle = '#cbd5e0';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(item.desc, sX + 32, itY + 50, qW - 56);
+    });
+  });
+
+  // Bottom Command Quick bar
+  const bY = 1120;
+  roundedRect(ctx, 36, bY, 1528, 56, 8);
+  ctx.fillStyle = 'rgba(18, 24, 32, 0.95)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#f6ad55';
+  ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('📋 常用工业控制指令速查：', 56, bY + 34);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('.工业（工厂矩阵总览） | .工业 建筑库（8大设施） | .工业 配方库（25种配方） | .工业 市场（大宗期货） | .仓库（统一仓储）', 240, bY + 34);
+}
+
+function drawIndustryRecipesScene(ctx, view) {
+  drawIndustryHeader(ctx, view, '#ecc94b');
+
+  // Top Statistics Bar (Y = 116, H = 46)
+  const topY = 116;
+  roundedRect(ctx, 36, topY, 1528, 46, 8);
+  ctx.fillStyle = 'rgba(18, 24, 32, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#f6e05e';
+  ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('📜 工业配方库概览：共收录 25 大精密配方 | 🔥 熔炼炉配方: 7 项 | ⚙️ 组装机配方: 18 项 | 加工利润率全面锁定在 50%~75% 优质区间', 56, topY + 29);
+
+  // Left Column: Smelter Recipes (X: 36, Y: 174, W: 460, H: 934)
+  const smelterW = 460;
+  roundedRect(ctx, 36, 174, smelterW, 934, 10);
+  ctx.fillStyle = 'rgba(16, 20, 26, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = '#e53e3e';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Smelter Header
+  roundedRect(ctx, 48, 186, smelterW - 24, 42, 6);
+  ctx.fillStyle = 'rgba(229, 62, 62, 0.15)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 62, 62, 0.5)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#fc8181';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🔥 熔炼炉（smelter）· 基础冶金配方 (7项)', 64, 213);
+
+  const smelterRecipes = INDUSTRY_RECIPES.filter(r => r.machine === 'smelter');
+  const sRowH = 116;
+  const sStartY = 238;
+
+  smelterRecipes.forEach((r, idx) => {
+    const itY = sStartY + idx * (sRowH + 6);
+    const outItem = findIndustryItem(r.output) || { name: r.name, basePrice: 0, icon: '📦', tier: 2 };
+    
+    roundedRect(ctx, 48, itY, smelterW - 24, sRowH, 6);
+    ctx.fillStyle = 'rgba(25, 30, 40, 0.75)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Icon + Name
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`${outItem.icon || '🔩'} ${outItem.name} ×${r.count}`, 60, itY + 26);
+
+    // Duration badge
+    roundedRect(ctx, smelterW - 55, itY + 10, 68, 22, 4);
+    ctx.fillStyle = 'rgba(229, 62, 62, 0.2)';
+    ctx.fill();
+    ctx.fillStyle = '#feb2b2';
+    ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`⏱️ ${r.duration}s`, smelterW - 21, itY + 26);
+    ctx.textAlign = 'left';
+
+    // Inputs formula
+    const inStr = Object.keys(r.inputs).map(k => `${(findIndustryItem(k) || { name: k }).name}×${r.inputs[k]}`).join(' + ');
+    ctx.fillStyle = '#cbd5e0';
+    ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`原料: ${inStr}`, 60, itY + 54, smelterW - 48);
+
+    // Base price & markup
+    let cost = 0;
+    for (const [k, v] of Object.entries(r.inputs)) cost += (findIndustryItem(k) || { basePrice: 0 }).basePrice * v;
+    const unitCost = cost / r.count;
+    const markup = unitCost > 0 ? ((outItem.basePrice - unitCost) / unitCost * 100).toFixed(1) : '0';
+
+    ctx.fillStyle = '#f6ad55';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`基准市价: ${outItem.basePrice} 币`, 60, itY + 80);
+
+    roundedRect(ctx, 220, itY + 66, 120, 22, 4);
+    ctx.fillStyle = 'rgba(72, 187, 120, 0.15)';
+    ctx.fill();
+    ctx.fillStyle = '#68d391';
+    ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`毛利: +${markup}%`, 280, itY + 82);
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`配方指令: .工业 配方 <坐标> ${r.name}`, 60, itY + 104);
+  });
+
+  // Right Column: Assembler Recipes (X: 512, Y: 174, W: 1052, H: 934)
+  const asmX = 512;
+  const asmW = 1052;
+  roundedRect(ctx, asmX, 174, asmW, 934, 10);
+  ctx.fillStyle = 'rgba(16, 20, 26, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = '#4299e1';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Assembler Header
+  roundedRect(ctx, asmX + 12, 186, asmW - 24, 42, 6);
+  ctx.fillStyle = 'rgba(66, 153, 225, 0.15)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(66, 153, 225, 0.5)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#63b3ed';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('⚙️ 组装机（assembler）· 精密机械、电子中枢与深空巨构配方 (18项)', asmX + 24, 213);
+
+  const assemblerRecipes = INDUSTRY_RECIPES.filter(r => r.machine === 'assembler');
+  const aColW = 330;
+  const aRowH = 136;
+  const aGapX = 14;
+  const aGapY = 8;
+  const aStartY = 238;
+
+  assemblerRecipes.forEach((r, idx) => {
+    const col = idx % 3;
+    const row = Math.floor(idx / 3);
+    const rX = asmX + 16 + col * (aColW + aGapX);
+    const rY = aStartY + row * (aRowH + aGapY);
+    const outItem = findIndustryItem(r.output) || { name: r.name, basePrice: 0, icon: '⚙️', tier: 3 };
+
+    roundedRect(ctx, rX, rY, aColW, aRowH, 6);
+    ctx.fillStyle = 'rgba(25, 30, 40, 0.75)';
+    ctx.fill();
+    ctx.strokeStyle = outItem.tier === 5 ? 'rgba(159, 122, 234, 0.4)' : (outItem.tier === 4 ? 'rgba(237, 137, 54, 0.3)' : 'rgba(72, 187, 120, 0.3)');
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Top: Icon + Name
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`${outItem.icon || '⚙️'} ${outItem.name}`, rX + 10, rY + 22);
+
+    // Tier Badge + Duration
+    const durStr = r.duration >= 60 ? `${Math.round(r.duration / 60)}分` : `${r.duration}s`;
+    roundedRect(ctx, rX + aColW - 74, rY + 8, 66, 20, 4);
+    ctx.fillStyle = outItem.tier === 5 ? 'rgba(159, 122, 234, 0.25)' : (outItem.tier === 4 ? 'rgba(237, 137, 54, 0.25)' : 'rgba(72, 187, 120, 0.25)');
+    ctx.fill();
+    ctx.fillStyle = outItem.tier === 5 ? '#d6bcfa' : (outItem.tier === 4 ? '#fbd38d' : '#9ae6b4');
+    ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`T${outItem.tier} · ${durStr}`, rX + aColW - 41, rY + 23);
+    ctx.textAlign = 'left';
+
+    // Inputs Formula (allow 2 lines if needed)
+    const inStr = Object.keys(r.inputs).map(k => `${(findIndustryItem(k) || { name: k, icon: '' }).name}×${r.inputs[k]}`).join(' + ');
+    ctx.fillStyle = '#cbd5e0';
+    ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    const lines = wrapLine(ctx, `配比: ${inStr} -> 产出×${r.count}`, aColW - 20);
+    ctx.fillText(lines[0] || '', rX + 10, rY + 46, aColW - 20);
+    if (lines[1]) ctx.fillText(lines[1], rX + 10, rY + 64, aColW - 20);
+
+    // Price & markup
+    let cost = 0;
+    for (const [k, v] of Object.entries(r.inputs)) cost += (findIndustryItem(k) || { basePrice: 0 }).basePrice * v;
+    const unitCost = cost / r.count;
+    const markup = unitCost > 0 ? ((outItem.basePrice - unitCost) / unitCost * 100).toFixed(1) : '0';
+
+    const pY = rY + (lines[1] ? 88 : 74);
+    ctx.fillStyle = '#f6ad55';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`市价: ${outItem.basePrice.toLocaleString()} 币`, rX + 10, pY);
+
+    roundedRect(ctx, rX + 155, pY - 14, 110, 20, 4);
+    ctx.fillStyle = 'rgba(72, 187, 120, 0.15)';
+    ctx.fill();
+    ctx.fillStyle = '#68d391';
+    ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`毛利: +${markup}%`, rX + 210, pY);
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = '#718096';
+    ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`.工业 配方 <坐标> ${r.name}`, rX + 10, rY + aRowH - 10);
+  });
+
+  // Bottom Quick Bar
+  const bY = 1120;
+  roundedRect(ctx, 36, bY, 1528, 56, 8);
+  ctx.fillStyle = 'rgba(18, 24, 32, 0.95)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#f6e05e';
+  ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('⚙️ 配方绑定与生产规则：', 56, bY + 34);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('指令【.工业 配方 <坐标> <配方名>】（如 .工业 配方 B2 铁板） | 原料由传送带向熔炉/组装机输入，产物自动向建筑朝向输出', 225, bY + 34);
+}
+
+function drawIndustryMachinesScene(ctx, view) {
+  drawIndustryHeader(ctx, view, '#38b2ac');
+
+  // Top Statistics Bar (Y = 116, H = 46)
+  const topY = 116;
+  roundedRect(ctx, 36, topY, 1528, 46, 8);
+  ctx.fillStyle = 'rgba(18, 24, 32, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(56, 178, 172, 0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#81e6d9';
+  ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🏗️ 工业建筑与设施库：涵盖采矿、输送、智能分流、立体交叉、熔炼、组装(1x1/2x2)、缓冲中继与电网 10 大自动化核心设施 | 拆除 100% 全额退款无损归仓', 56, topY + 29);
+
+  // 10 Machines in 5 columns x 2 rows (X: 36, Y: 174, W: 1528, H: 920)
+  const mW = 292;
+  const mH = 445;
+  const gapX = 16;
+  const gapY = 20;
+
+  const machineDetails = [
+    {
+      type: 'miner',
+      icon: '⛏️',
+      name: '挖矿机',
+      tag: '资源采集',
+      tagBg: 'rgba(237, 137, 54, 0.2)',
+      tagColor: '#fbd38d',
+      cost: '500 币',
+      power: -15,
+      aliases: ['矿机', '采矿机', '挖矿', '钻机'],
+      features: [
+        '自动勘探深层矿床，每 1 分钟开采 1 单位原矿。',
+        '必须放置在探明矿脉格（铁/铜/煤/油/石英/钛/铀）上。',
+        '产物直接向设定朝向吐出，直连传送带或下游设施。',
+        '单机每小时产值严格锁定在约 200 游戏币左右基准。'
+      ],
+      cmd: '.工业 建造 挖矿机 A1 R'
+    },
+    {
+      type: 'conveyor',
+      icon: '⏩',
+      name: '传送带',
+      tag: '物流传输',
+      tagBg: 'rgba(66, 153, 225, 0.2)',
+      tagColor: '#90cdf4',
+      cost: '20 币',
+      power: -1,
+      aliases: ['履带', '管道', '传输带', '传送'],
+      features: [
+        '高速定向低阻物流通道，四向定向（^ v < >）。',
+        '支持直线批量铺设，连接矿机、高炉、组装机与终端。',
+        '造价极其低廉（20币/格），肆意搭建复杂立体管网。',
+        '无容量损耗，保障物料持续平稳输送至装配设备。'
+      ],
+      cmd: '.工业 铺设 传送带 A1 A5 R'
+    },
+    {
+      type: 'router',
+      icon: '🔀',
+      name: '路由器',
+      tag: '智能分流',
+      tagBg: 'rgba(56, 178, 172, 0.2)',
+      tagColor: '#81e6d9',
+      cost: '50 币',
+      power: -2,
+      aliases: ['路由', '分配器', '分流器', '智能分流'],
+      features: [
+        '多路智能物流枢纽，支持单进多出或多进多出。',
+        '轮流 (Round-robin) 向有效输出口均衡分流物料。',
+        '轻松搭建 1 分 2、1 分 3 供料线，保障下游满负荷。',
+        '低功耗（-2W）单格布局，极大简化产线分叉管网。'
+      ],
+      cmd: '.工业 建造 路由器 B2 R'
+    },
+    {
+      type: 'crossing',
+      icon: '➕',
+      name: '交叉器',
+      tag: '立体交叉',
+      tagBg: 'rgba(159, 122, 234, 0.2)',
+      tagColor: '#d6bcfa',
+      cost: '40 币',
+      power: -1,
+      aliases: ['交叉', '十字交叉', '立体交叉', '立交'],
+      features: [
+        '双向垂直立体交叉通道，解决密集管线打架痛点。',
+        '横向物料直通横向，纵向物料直通纵向，互不串料。',
+        '允许两条异种物料传送带正交穿过同一格零拥堵。',
+        '超低造价（40币），复杂立体工业基建必备利器。'
+      ],
+      cmd: '.工业 建造 交叉器 C2'
+    },
+    {
+      type: 'smelter',
+      icon: '🔥',
+      name: '熔炼炉',
+      tag: '高温冶炼',
+      tagBg: 'rgba(229, 62, 62, 0.2)',
+      tagColor: '#feb2b2',
+      cost: '800 币',
+      power: -30,
+      aliases: ['熔炉', '冶炼炉', '高炉', '电炉'],
+      features: [
+        '高温熔融冶炼初级金属、合金、塑料板与浓缩铀。',
+        '支持铁板、铜板、钢锭、塑料、玻璃、钛合金与铀。',
+        '必须由传送带直接输入原料，不再凭空调用仓库！',
+        '加工享有 50%~64% 丰厚增值毛利，摆脱低价卖矿。'
+      ],
+      cmd: '.工业 建造 熔炼炉 B1 R'
+    },
+    {
+      type: 'assembler',
+      icon: '⚙️',
+      name: '组装机',
+      tag: '精密装配',
+      tagBg: 'rgba(159, 122, 234, 0.2)',
+      tagColor: '#d6bcfa',
+      cost: '1500/3500',
+      power: '-45/-90',
+      aliases: ['制造机', '装配机', '大型组装机', '重型组装机'],
+      features: [
+        '自律制造台，支持 1x1 标准与 2x2 重装双倍速形态。',
+        '必须有传送带输入原料方可运转，拒绝凭空索取！',
+        '2x2 占地 4 格，外围 8 侧皆可进料，享 2.0x 极速加工。',
+        '18种高级构件配方，戴森球构件价值高达 60,365 币！'
+      ],
+      cmd: '.工业 建造 组装机 2x2 C1 R'
+    },
+    {
+      type: 'warehouse',
+      icon: '📦',
+      name: '工业仓库',
+      tag: '物料中继',
+      tagBg: 'rgba(236, 201, 75, 0.2)',
+      tagColor: '#faf089',
+      cost: '1200 / 2800 币',
+      power: 0,
+      aliases: ['工厂仓库', '货仓', '原料库', '临时仓库', '大仓库'],
+      features: [
+        '调峰缓冲库，支持 1x1 标准(1000格) 与 2x2 巨构(5000格) 双形态。',
+        '2x2 巨构享超大容量与 4 倍吞吐并发，外围 8 侧皆可高吞吐进出料。',
+        '支持【.工业 过滤】全端口与定向分拣，防止下游停机混料与堵塞。',
+        '拆除时内部所有暂存半成品 100% 安全收拢至庄园主仓。'
+      ],
+      cmd: '.工业 建造 仓库 2x2 D1 R'
+    },
+    {
+      type: 'exporter',
+      icon: '🛸',
+      name: '物流终端机',
+      tag: '全厂唯一',
+      tagBg: 'rgba(72, 187, 120, 0.2)',
+      tagColor: '#9ae6b4',
+      cost: '2000 币',
+      power: -10,
+      aliases: ['终端机', '出货机', '外运机', '结算终端', '出口机'],
+      features: [
+        '占地 2×2 巨构核心设施，全厂有且仅限建造 1 台！',
+        '流水线成品最终唯一出运关口，打包直运庄园主仓库。',
+        '四向外围 8 个边缘格皆可接入输送带，吞吐四面八方。',
+        '直达庄园仓与期货交易所，实现工业财富最终闭环！'
+      ],
+      cmd: '.工业 建造 物流终端机 E1'
+    },
+    {
+      type: 'generator',
+      icon: '⚡',
+      name: '火力发电机',
+      tag: '基荷能源',
+      tagBg: 'rgba(237, 137, 54, 0.2)',
+      tagColor: '#fbd38d',
+      cost: '1000 币',
+      power: 80,
+      aliases: ['发电机', '燃煤发电机', '电站', '火电厂'],
+      features: [
+        '燃烧原煤生成高压蒸汽驱动涡轮，强力输出 +80W 电力。',
+        '单机即可同时支撑 2 台高炉 + 1 台挖矿机稳健运转。',
+        '前期工业极速扩张的基荷供电基石，投资成本经济。',
+        '配合电网实时负荷监控，点亮整座异星工业复合体。'
+      ],
+      cmd: '.工业 建造 火力发电机 F1'
+    },
+    {
+      type: 'solar_panel',
+      icon: '☀️',
+      name: '太阳能电板',
+      tag: '清洁能源',
+      tagBg: 'rgba(56, 178, 172, 0.2)',
+      tagColor: '#81e6d9',
+      cost: '2200 币',
+      power: 40,
+      aliases: ['太阳能', '光伏板', '光伏', '太阳能板'],
+      features: [
+        '超高纯度多晶硅阵列，永久零耗材产出 +40W 洁净电能。',
+        '无需煤炭等耗材补充，全天候零维护自律运转。',
+        '深空永动基地与终极星际工厂的最佳清洁能源选择。',
+        '多板并联可构筑数千瓦绿色供电矩阵，彻底告别化石燃料。'
+      ],
+      cmd: '.工业 建造 太阳能电板 G1'
+    }
+  ];
+
+  machineDetails.forEach((m, idx) => {
+    const col = idx % 5;
+    const row = Math.floor(idx / 5);
+    const mX = 36 + col * (mW + gapX);
+    const mY = 174 + row * (mH + gapY);
+
+    roundedRect(ctx, mX, mY, mW, mH, 10);
+    ctx.fillStyle = 'rgba(16, 20, 26, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = m.power > 0 ? 'rgba(72, 187, 120, 0.4)' : 'rgba(56, 178, 172, 0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Top Card Bar
+    roundedRect(ctx, mX + 10, mY + 10, mW - 20, 52, 6);
+    ctx.fillStyle = 'rgba(26, 32, 44, 0.8)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`${m.icon} ${m.name}`, mX + 16, mY + 42);
+
+    roundedRect(ctx, mX + mW - 78, mY + 22, 64, 26, 4);
+    ctx.fillStyle = m.tagBg;
+    ctx.fill();
+    ctx.fillStyle = m.tagColor;
+    ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(m.tag, mX + mW - 46, mY + 39);
+    ctx.textAlign = 'left';
+
+    // Metrics Bar: Cost & Power
+    roundedRect(ctx, mX + 10, mY + 70, mW - 20, 40, 6);
+    ctx.fillStyle = 'rgba(24, 30, 40, 0.6)';
+    ctx.fill();
+
+    ctx.fillStyle = '#f6ad55';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`💰 造价: ${m.cost}`, mX + 16, mY + 95);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = (typeof m.power === 'number' && m.power > 0) ? '#48bb78' : (m.power === 0 ? '#cbd5e0' : '#f56565');
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    let powerStr;
+    if (typeof m.power === 'number') {
+      powerStr = m.power > 0 ? `⚡ +${m.power}W` : (m.power === 0 ? `⚡ 零功耗` : `⚡ ${m.power}W`);
+    } else {
+      powerStr = `⚡ 耗电: ${m.power}W`;
+    }
+    ctx.fillText(powerStr, mX + mW - 16, mY + 95);
+    ctx.textAlign = 'left';
+
+    // Aliases
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`别名: ${m.aliases.join('/')}`, mX + 14, mY + 128, mW - 28);
+
+    // Features List
+    const fStartY = mY + 148;
+    const fGap = 48;
+    m.features.forEach((feat, fIdx) => {
+      const fy = fStartY + fIdx * fGap;
+      ctx.fillStyle = '#4fd1c5';
+      ctx.fillText('•', mX + 14, fy + 14);
+
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      const lines = wrapLine(ctx, feat, mW - 36);
+      ctx.fillText(lines[0] || '', mX + 24, fy + 14, mW - 36);
+      if (lines[1]) ctx.fillText(lines[1], mX + 24, fy + 32, mW - 36);
+    });
+
+    // Command block
+    roundedRect(ctx, mX + 10, mY + mH - 52, mW - 20, 38, 6);
+    ctx.fillStyle = 'rgba(10, 14, 18, 0.85)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(56, 178, 172, 0.3)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#81e6d9';
+    ctx.font = '600 11px "Consolas", "Segoe UI Emoji", "Microsoft YaHei", monospace';
+    ctx.fillText(m.cmd, mX + 14, mY + mH - 28, mW - 28);
+  });
+
+  // Bottom Rules Quick Bar
+  const bY = 1120;
+  roundedRect(ctx, 36, bY, 1528, 56, 8);
+  ctx.fillStyle = 'rgba(18, 24, 32, 0.95)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(56, 178, 172, 0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#81e6d9';
+  ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('⚡ 电网与拆除规则说明：', 56, bY + 34);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('总发电量 ≥ 总耗电量时电网满载(100%)；缺电时全厂机器等比例降速 | 【.工业 拆除 <坐标>】100% 全额回收金币造价并物料归仓', 225, bY + 34);
+}
+
+function drawIndustryWarehouseScene(ctx, view) {
+  const scene = view.industryWarehouseScene || {};
+  drawIndustryHeader(ctx, view, '#e57e25');
+
+  // Top Summary & Notice Banner
+  const topY = 114;
+  const topH = 84;
+  roundedRect(ctx, 36, topY, 1528, topH, 8);
+  ctx.fillStyle = 'rgba(16, 22, 30, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  let storedItems = Array.isArray(scene.storedItems) ? scene.storedItems.slice() : [];
+  if (storedItems.length === 0 && scene.storage && typeof scene.storage === 'object') {
+    INDUSTRY_ITEMS.forEach((it) => {
+      const cnt = (scene.storage[it.id] || 0) + (scene.storage[it.name] || 0);
+      if (cnt > 0) {
+        const p = it.basePrice || 1;
+        storedItems.push({
+          id: it.id,
+          name: it.name,
+          tier: it.tier,
+          icon: it.icon,
+          count: cnt,
+          stock: cnt,
+          price: p,
+          totalValue: cnt * p,
+          trendStr: '+0%',
+          isUp: true,
+          desc: it.desc
+        });
+      }
+    });
+  }
+
+  const totalCount = typeof scene.totalCount === 'number'
+    ? scene.totalCount
+    : storedItems.reduce((s, it) => s + (Number(it.count) || 0), 0);
+  const totalValue = typeof scene.totalValue === 'number'
+    ? scene.totalValue
+    : storedItems.reduce((s, it) => s + (Number(it.totalValue != null ? it.totalValue : ((Number(it.price) || Number(it.basePrice) || 0) * (Number(it.count) || 0))) || 0), 0);
+  const exportedCount = Number(scene.exportedCount || (scene.stats && scene.stats.totalExportedItems)) || 0;
+  const epoch = scene.epoch || 1;
+  const countdown = scene.countdown || '30:00';
+  const indexMult = scene.indexMult || 1.0;
+  const coins = Number(scene.coins != null ? scene.coins : view.coins) || 0;
+
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`📦 工业总存量: ${(Number(totalCount) || 0).toLocaleString()} 件   |   💰 现货交割总估值: ${(Number(totalValue) || 0).toLocaleString()} 游戏币   |   🛸 累计直运出货: ${(Number(exportedCount) || 0).toLocaleString()} 件   |   💵 现金: ${(Number(coins) || 0).toLocaleString()} 币`, 58, topY + 34);
+
+  ctx.fillStyle = '#68d391';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`⏰ 交易周期: #${epoch} (倒计时 ${countdown})   |   🏢 重工业指数: ${indexMult}x   |   ✨ 工业物料统一汇入庄园总仓，享有永久 0% 陈化率！`, 58, topY + 64);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#90cdf4';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('常用指令：.工业 市场 卖出 <物品> [数量]  |  .工业 建造 仓库 <坐标>', 1540, topY + 64);
+  ctx.textAlign = 'left';
+
+  // Main area layout
+  const startY = 212;
+  const mainH = 952;
+  const leftW = 1040;
+  const rightW = 464;
+  const leftX = 36;
+  const rightX = 1100;
+
+  // ----------------------------------------------------
+  // LEFT CONTAINER: 庄园总仓工业现货明细
+  // ----------------------------------------------------
+  roundedRect(ctx, leftX, startY, leftW, mainH, 8);
+  ctx.fillStyle = 'rgba(16, 20, 26, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Left Container Top Bar
+  roundedRect(ctx, leftX + 8, startY + 8, leftW - 16, 42, 6);
+  ctx.fillStyle = 'rgba(229, 126, 37, 0.12)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.3)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#f6ad55';
+  ctx.fillRect(leftX + 18, startY + 17, 5, 24);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`📦 庄园总仓 · 工业现货储备清单 (${storedItems.length}/32 种物料在库)`, leftX + 32, startY + 35);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('实时大盘市价交割变现  |  无机物永久零折旧', leftX + leftW - 20, startY + 35);
+  ctx.textAlign = 'left';
+
+  // Handle storedItems
+  if (storedItems.length === 0) {
+    // Empty state
+    ctx.textAlign = 'center';
+    ctx.font = '64px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.fillText('📦', leftX + leftW / 2, startY + 180);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 24px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('当前庄园总仓暂无任何工业物资库存', leftX + leftW / 2, startY + 235);
+
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('流水线产物尚未经由物流终端机直运入库，或所有现货已在期货大盘完成售出。', leftX + leftW / 2, startY + 270);
+    ctx.textAlign = 'left';
+
+    // Guide card
+    const guideY = startY + 310;
+    const guideW = leftW - 80;
+    const guideH = 290;
+    roundedRect(ctx, leftX + 40, guideY, guideW, guideH, 8);
+    ctx.fillStyle = 'rgba(20, 26, 36, 0.9)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(229, 126, 37, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ecc94b';
+    ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('💡【工业物料自动化入库与储备指南】', leftX + 65, guideY + 36);
+
+    const tips = [
+      '1. 自动化流水线：建造采矿机开采自然矿床，传送带送入熔炼炉与组装机加工深空构件；',
+      '2. 物流出口终端：在流水线终点建造【物流终端机】（.工业 建造 终端机 <坐标>），产物将自动打包直运入库！',
+      '3. 期货大盘采购：发送【.工业 市场 买入 <物品> <数量>】可直接在现货大盘采购原料（反投机双倍单价）；',
+      '4. 设备拆除回收：使用【.工业 拆除 <坐标>】拆除任何设施，机内与传送带缓冲区物料 100% 自动无损存入总仓；',
+      '5. 永久保鲜零陈化：与农林畜牧生鲜产品不同，所有工业无机物永不随时间折价，保值率永久 100%！',
+      '6. 自由大盘套现：输入【.工业 市场 卖出 <物品> <数量>】或【.市场 卖出】即可在大盘高位批量变现套利！'
+    ];
+    tips.forEach((tip, tIdx) => {
+      ctx.fillStyle = '#cbd5e0';
+      ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(tip, leftX + 65, guideY + 76 + tIdx * 34, guideW - 50);
+    });
+
+    // 5 Tier preview row at bottom of empty state
+    const tBoxY = guideY + guideH + 30;
+    const tColW = Math.floor((guideW - 32) / 5);
+    const tierPreviews = [
+      { tier: 1, name: 'T1 生矿', color: '#a0aec0', items: '铁矿石、铜矿石、原煤、石英砂...' },
+      { tier: 2, name: 'T2 板材', color: '#ed8936', items: '铁板、铜板、钢锭、高纯玻璃...' },
+      { tier: 3, name: 'T3 构件', color: '#48bb78', items: '铁齿轮、铜导线、绿卡、蓄电池...' },
+      { tier: 4, name: 'T4 控制', color: '#e53e3e', items: '红卡芯片、电驱动机、工程无人机...' },
+      { tier: 5, name: 'T5 巨构', color: '#9f7aea', items: '蓝卡芯片、量子计算、聚变堆芯、戴森球...' }
+    ];
+    tierPreviews.forEach((tp, pIdx) => {
+      const pX = leftX + 40 + pIdx * (tColW + 8);
+      roundedRect(ctx, pX, tBoxY, tColW, 200, 6);
+      ctx.fillStyle = 'rgba(24, 30, 42, 0.75)';
+      ctx.fill();
+      ctx.strokeStyle = tp.color;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = tp.color;
+      ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(tp.name, pX + 14, tBoxY + 30);
+
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      wrapLine(ctx, tp.items, tColW - 28).forEach((wl, lIdx) => {
+        ctx.fillText(wl, pX + 14, tBoxY + 60 + lIdx * 22, tColW - 28);
+      });
+    });
+  } else {
+    // Non-empty table
+    const tableHeaderY = startY + 58;
+    const cols = [
+      { key: 'idx', text: '#', x: leftX + 24, w: 30 },
+      { key: 'tier', text: '梯队', x: leftX + 64, w: 72 },
+      { key: 'name', text: '工业品名称', x: leftX + 148, w: 196 },
+      { key: 'count', text: '庄园库存', x: leftX + 354, w: 106 },
+      { key: 'price', text: '实时市价', x: leftX + 470, w: 130 },
+      { key: 'val', text: '现货总估值', x: leftX + 610, w: 136 },
+      { key: 'desc', text: '制造用途 / 科技说明', x: leftX + 756, w: 260 }
+    ];
+
+    // Header bar
+    roundedRect(ctx, leftX + 12, tableHeaderY, leftW - 24, 32, 4);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+    ctx.fill();
+
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    cols.forEach(c => ctx.fillText(c.text, c.x, tableHeaderY + 21));
+
+    const tierColors = { 1: '#a0aec0', 2: '#ed8936', 3: '#48bb78', 4: '#e53e3e', 5: '#9f7aea' };
+    const tierLabels = { 1: 'T1 生矿', 2: 'T2 板材', 3: 'T3 构件', 4: 'T4 控制', 5: 'T5 巨构' };
+
+    // Dynamic row height: if <= 18 items use 36px, else 25px
+    const isDense = storedItems.length > 20;
+    const rowH = isDense ? 25 : 36;
+    const maxItems = isDense ? 32 : 22;
+    const displayItems = storedItems.slice(0, maxItems);
+
+    displayItems.forEach((it, idx) => {
+      const rY = tableHeaderY + 36 + idx * rowH;
+      if (idx % 2 === 1) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+        ctx.fillRect(leftX + 12, rY, leftW - 24, rowH);
+      }
+
+      const textY = rY + (isDense ? 17 : 24);
+
+      // Index
+      ctx.fillStyle = '#718096';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(String(idx + 1).padStart(2, '0'), cols[0].x, textY);
+
+      // Tier Badge
+      const tColor = tierColors[it.tier] || '#a0aec0';
+      const tBadgeH = isDense ? 18 : 22;
+      const tBadgeY = rY + (isDense ? 2 : 4);
+      roundedRect(ctx, cols[1].x, tBadgeY, 64, tBadgeH, 3);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.fill();
+      ctx.strokeStyle = tColor;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = tColor;
+      ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(tierLabels[it.tier] || `T${it.tier}`, cols[1].x + 7, textY - (isDense ? 1 : 2));
+
+      // Item Name
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.icon || '📦'} ${it.name}`, cols[2].x, textY);
+
+      // Count
+      const countNum = Number(it.count) || 0;
+      ctx.fillStyle = '#68d391';
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${countNum.toLocaleString()} 件`, cols[3].x, textY);
+
+      // Price & Trend
+      const priceNum = Number(it.price) || 0;
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`@${priceNum} 币`, cols[4].x, textY);
+
+      const priceW = ctx.measureText(`@${priceNum} 币`).width;
+      ctx.fillStyle = it.isUp ? '#48bb78' : '#e53e3e';
+      ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(` ${it.trendStr || '+0%'} ${it.isUp ? '▲' : '▼'}`, cols[4].x + priceW + 4, textY);
+
+      // Total Value
+      const itemVal = Number(it.totalValue !== undefined && it.totalValue !== null ? it.totalValue : (countNum * priceNum)) || 0;
+      ctx.fillStyle = '#f3c969';
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${itemVal.toLocaleString()} 币`, cols[5].x, textY);
+
+      // Desc
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(it.desc || '', cols[6].x, textY, cols[6].w);
+    });
+
+    // Summary footer inside Left Container
+    const footY = startY + mainH - 46;
+    roundedRect(ctx, leftX + 12, footY, leftW - 24, 36, 6);
+    ctx.fillStyle = 'rgba(229, 126, 37, 0.15)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(229, 126, 37, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#f6ad55';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`📈 现货统计：已存入 ${storedItems.length} 种工业物资，合计 ${(Number(totalCount) || 0).toLocaleString()} 件`, leftX + 26, footY + 23);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#f3c969';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`💰 大盘现货交割总估值: ${(Number(totalValue) || 0).toLocaleString()} 游戏币`, leftX + leftW - 26, footY + 23);
+    ctx.textAlign = 'left';
+  }
+
+  // ----------------------------------------------------
+  // RIGHT CONTAINER: 调峰缓冲仓、物流终端机与指令速查
+  // ----------------------------------------------------
+  roundedRect(ctx, rightX, startY, rightW, mainH, 8);
+  ctx.fillStyle = 'rgba(16, 20, 26, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Card 1: 场内调峰缓冲仓监视
+  const c1Y = startY + 12;
+  const c1H = 340;
+  roundedRect(ctx, rightX + 12, c1Y, rightW - 24, c1H, 6);
+  ctx.fillStyle = 'rgba(24, 30, 42, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.3)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  const warehouses = scene.warehouses || [];
+  ctx.fillStyle = '#f6ad55';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`📦 场内调峰缓冲仓 (${warehouses.length} 座)`, rightX + 26, c1Y + 30);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = warehouses.length > 0 ? '#68d391' : '#718096';
+  ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(warehouses.length > 0 ? '🟢 调峰运转中' : '⚪ 暂未部署', rightX + rightW - 26, c1Y + 30);
+  ctx.textAlign = 'left';
+
+  if (warehouses.length > 0) {
+    const whMax = Math.min(3, warehouses.length);
+    for (let i = 0; i < whMax; i++) {
+      const wh = warehouses[i];
+      const whY = c1Y + 48 + i * 92;
+      roundedRect(ctx, rightX + 22, whY, rightW - 44, 82, 4);
+      ctx.fillStyle = 'rgba(16, 22, 30, 0.8)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${wh.name || '工业仓库'} (${wh.key}) · Lv.${wh.level || 1}`, rightX + 32, whY + 24);
+
+      ctx.textAlign = 'right';
+      const whCount = Number(wh.count) || 0;
+      const whCap = Math.max(1, Number(wh.capacity) || 1000);
+      const pct = Math.round((whCount / whCap) * 100);
+      ctx.fillStyle = pct > 85 ? '#fc8181' : '#68d391';
+      ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${whCount.toLocaleString()} / ${whCap.toLocaleString()} 格 (${pct}%)`, rightX + rightW - 32, whY + 24);
+      ctx.textAlign = 'left';
+
+      // Bar
+      const barW = rightW - 64;
+      roundedRect(ctx, rightX + 32, whY + 34, barW, 8, 3);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.fill();
+      const fillW = Math.max(0, Math.min(barW, Math.round(barW * (whCount / whCap))));
+      if (fillW > 0) {
+        roundedRect(ctx, rightX + 32, whY + 34, fillW, 8, 3);
+        ctx.fillStyle = pct > 85 ? '#fc8181' : '#ed8936';
+        ctx.fill();
+      }
+
+      // Buffer details
+      const bObj = (wh.buffer && typeof wh.buffer === 'object') ? wh.buffer : {};
+      const bKeys = Object.keys(bObj);
+      const bufferText = bKeys.length
+        ? bKeys.slice(0, 3).map(k => `${(findIndustryItem(k) || { name: k, icon: '📦' }).icon} ${k}×${Number(bObj[k]) || 0}`).join('  ')
+        : '仓内暂无积压物料（通畅）';
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(bufferText, rightX + 32, whY + 62, barW);
+    }
+  } else {
+    // Empty warehouse card
+    ctx.fillStyle = '#cbd5e0';
+    ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('工厂区域尚未建造工业仓库', rightX + 26, c1Y + 70);
+
+    const whGuides = [
+      '• 标准 1×1 仓库：造价 1200 币，基础 1000 格容量',
+      '• 巨构 2×2 仓库：造价 2800 币，基础 5000 格容量',
+      '• 核心价值：零功耗、4倍超大输出通量、支持定向分拣',
+      '• 调峰作用：放置在熔炉与组装机之间，平抑原料供需波峰',
+      '• 建造指令：.工业 建造 仓库 <坐标> [2x2]'
+    ];
+    whGuides.forEach((g, gIdx) => {
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(g, rightX + 26, c1Y + 110 + gIdx * 38, rightW - 52);
+    });
+  }
+
+  // Card 2: 物流出口大动脉监视
+  const c2Y = c1Y + c1H + 12;
+  const c2H = 260;
+  roundedRect(ctx, rightX + 12, c2Y, rightW - 24, c2H, 6);
+  ctx.fillStyle = 'rgba(24, 30, 42, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = scene.hasExporter ? 'rgba(72, 187, 120, 0.35)' : 'rgba(229, 62, 62, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = scene.hasExporter ? '#68d391' : '#fc8181';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🛸 物流出口大动脉监视', rightX + 26, c2Y + 30);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = scene.hasExporter ? '#68d391' : '#fc8181';
+  ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(scene.hasExporter ? '🟢 已联通总仓' : '⚠️ 尚未部署', rightX + rightW - 26, c2Y + 30);
+  ctx.textAlign = 'left';
+
+  if (scene.hasExporter) {
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('🛸 2×2 物流终端机运转正常 · 连通庄园总仓', rightX + 26, c2Y + 58);
+
+    let exportedList = Array.isArray(scene.exportedList) ? scene.exportedList : [];
+    if (exportedList.length === 0 && Array.isArray(scene.storedItems) && scene.storedItems.length > 0) {
+      exportedList = scene.storedItems.filter(it => (Number(it.count) || 0) > 0).map(it => ({
+        id: it.id,
+        name: it.name,
+        tier: it.tier,
+        icon: it.icon,
+        count: Number(it.count) || 0,
+        stock: Number(it.count) || 0
+      }));
+      exportedList.sort((a, b) => (b.tier - a.tier) || (b.count - a.count));
+    }
+    const recentExports = Array.isArray(scene.recentExports) ? scene.recentExports : ((scene.stats && Array.isArray(scene.stats.recentExports)) ? scene.stats.recentExports : []);
+
+    const totalRateStr = scene.totalPlannedRateStr || (scene.totalPlannedRate ? `${scene.totalPlannedRate} 个/h` : '');
+    ctx.fillStyle = '#ecc94b';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    if (totalRateStr && totalRateStr !== '0 个/h') {
+      ctx.fillText(`⚡ 预计总入库：${totalRateStr}   |   累计：${exportedCount.toLocaleString()} 件`, rightX + 26, c2Y + 84);
+    } else {
+      ctx.fillText(`累计直运入库：${exportedCount.toLocaleString()} 件   |   已入库品类：${exportedList.length} 种`, rightX + 26, c2Y + 84);
+    }
+
+    if (exportedList.length > 0) {
+      ctx.fillStyle = '#68d391';
+      ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('📦 已顺利进入终端并入库物资明细 (按珍稀度排序):', rightX + 26, c2Y + 108);
+
+      const maxPills = Math.min(4, exportedList.length);
+      const pillW = Math.floor((rightW - 58) / 2);
+      const pillH = 26;
+      for (let pIdx = 0; pIdx < maxPills; pIdx++) {
+        const item = exportedList[pIdx];
+        const col = pIdx % 2;
+        const row = Math.floor(pIdx / 2);
+        const px = rightX + 26 + col * (pillW + 6);
+        const py = c2Y + 116 + row * (pillH + 4);
+
+        roundedRect(ctx, px, py, pillW, pillH, 4);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(104, 211, 145, 0.3)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const ratePart = item.rateStr && item.rateStr !== '0 个/h' ? ` ⚡${item.rateStr}` : '';
+        const label = `${item.icon || '📦'} ${item.name}${ratePart} (存${(Number(item.count) || 0).toLocaleString()})`;
+        ctx.fillText(label, px + 8, py + 18, pillW - 14);
+      }
+
+      if (exportedList.length > 4) {
+        ctx.fillStyle = '#a0aec0';
+        ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`...以及其他 ${exportedList.length - 4} 种工业物资（输入【.工业 终端】查看明细）`, rightX + 26, c2Y + 188);
+      } else {
+        ctx.fillStyle = '#a0aec0';
+        ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText('💡 传送带运入终端的物品瞬时打包进庄园总仓，输入【.工业 市场】可挂单变现', rightX + 26, c2Y + 188, rightW - 52);
+      }
+
+      // Recent arrival note at bottom
+      if (recentExports.length > 0) {
+        const recentStr = recentExports.slice(0, 2).map(r => `${r.icon || '📦'} ${r.name}×${r.count}`).join(' · ');
+        ctx.fillStyle = '#f6ad55';
+        ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`🟢 最新终端受料: ${recentStr}`, rightX + 26, c2Y + 218, rightW - 52);
+      } else {
+        ctx.fillStyle = '#68d391';
+        ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText('✨ 入库工业品永久享受 0% 陈化率，永不随时间折价！', rightX + 26, c2Y + 218, rightW - 52);
+      }
+
+      ctx.fillStyle = '#718096';
+      ctx.font = '10px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('• 更多终端吞吐流水与库存对比，请发送【.工业 终端】查验', rightX + 26, c2Y + 242, rightW - 52);
+    } else {
+      ctx.fillStyle = '#cbd5e0';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('⏳ 终端机已部署就绪，等待下游传送带接入输送成品...', rightX + 26, c2Y + 115, rightW - 52);
+
+      const expNotes = [
+        '• 全厂限建 1 台 2×2 巨构设施，唯一连通庄园总仓枢纽',
+        '• 传送带运入的物品瞬时打包进庄园总仓，并自动入库记账',
+        '• 成功入库后，在此处可实时查看所有入库物料品类与件数',
+        '• 入库工业品永久享受 0% 陈化率，永不随时间折价！'
+      ];
+      expNotes.forEach((n, nIdx) => {
+        ctx.fillStyle = '#a0aec0';
+        ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(n, rightX + 26, c2Y + 142 + nIdx * 27, rightW - 52);
+      });
+    }
+  } else {
+    ctx.fillStyle = '#fc8181';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('⚠️ 基地尚未安置物流终端机！', rightX + 26, c2Y + 68);
+
+    const noExpNotes = [
+      '• 造价 2000 币，功耗 -10W（2×2 巨构重型设施）',
+      '• 警示：若未建造终端机，工业成品将无法直运入库！',
+      '• 产物将停留在末端传送带与设备中，导致全线停工堵塞',
+      '• 建造指令：.工业 建造 终端机 <坐标>'
+    ];
+    noExpNotes.forEach((n, nIdx) => {
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(n, rightX + 26, c2Y + 104 + nIdx * 34, rightW - 52);
+    });
+  }
+
+  // Card 3: 常用指令速查
+  const c3Y = c2Y + c2H + 12;
+  const c3H = mainH - (c1H + c2H + 36);
+  roundedRect(ctx, rightX + 12, c3Y, rightW - 24, c3H, 6);
+  ctx.fillStyle = 'rgba(24, 30, 42, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.3)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#f6ad55';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💼 仓储与市场操作指南', rightX + 26, c3Y + 30);
+
+  const quickCmds = [
+    { label: '🛸 终端明细', cmd: '.工业 终端 (查验已入库清单)' },
+    { label: '💰 现货卖出', cmd: '.工业 市场 卖出 <物品> [数量]' },
+    { label: '🛒 紧急采购', cmd: '.工业 市场 买入 <物品> [数量]' },
+    { label: '🏛️ 庄园总仓', cmd: '.仓库 (查验全服物产与工业品)' },
+    { label: '🏭 工业实景', cmd: '.工业 (查看30×30工厂大图)' },
+    { label: '🎬 产线全息', cmd: '.工业 预览 (动态物料流向分析)' },
+    { label: '📜 配方全表', cmd: '.工业 配方库' }
+  ];
+
+  quickCmds.forEach((qc, qIdx) => {
+    const qy = c3Y + 54 + qIdx * 35;
+    roundedRect(ctx, rightX + 22, qy, rightW - 44, 28, 4);
+    ctx.fillStyle = 'rgba(16, 22, 30, 0.6)';
+    ctx.fill();
+
+    ctx.fillStyle = '#ecc94b';
+    ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(qc.label, rightX + 32, qy + 19);
+
+    ctx.fillStyle = '#90cdf4';
+    ctx.font = '12px "Consolas", "Segoe UI Emoji", "Microsoft YaHei", monospace';
+    ctx.fillText(qc.cmd, rightX + 130, qy + 19, rightW - 146);
+  });
+}
+
+function drawMilestonesScene(ctx, view) {
+  drawIndustryHeader(ctx, view, '#ecc94b');
+
+  const overview = view.overview || { unlockedCount: 0, totalCount: 8, overallPercent: 0, list: [] };
+  const topY = 116;
+
+  // Top Statistics & Global Progress Bar (Y = 116, H = 54)
+  roundedRect(ctx, 36, topY, 1528, 54, 8);
+  ctx.fillStyle = 'rgba(18, 24, 32, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Left text
+  ctx.fillStyle = '#fbd38d';
+  ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🏆 科技里程碑达成总览：${overview.unlockedCount} / ${overview.totalCount} 项达成 (${overview.overallPercent}%)`, 56, topY + 34);
+
+  // Global Progress Bar
+  const barX = 640;
+  const barY = topY + 16;
+  const barW = 890;
+  const barH = 22;
+  roundedRect(ctx, barX, barY, barW, barH, 11);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  const fillW = Math.max(12, Math.round((overview.overallPercent / 100) * barW));
+  const grad = ctx.createLinearGradient(barX, barY, barX + barW, barY);
+  grad.addColorStop(0, '#38b2ac');
+  grad.addColorStop(0.5, '#ecc94b');
+  grad.addColorStop(1, '#48bb78');
+  roundedRect(ctx, barX, barY, fillW, barH, 11);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`${overview.overallPercent}% COMPLETED`, barX + barW / 2, barY + 16);
+  ctx.textAlign = 'left';
+
+  // Check if viewing single detail or cards overview
+  const items = overview.list || [];
+  const singleItem = view.targetMilestone || (view.targetQuery && items.length === 1 ? items[0] : null) || (items.length === 1 ? items[0] : null);
+  if (singleItem) {
+    // Single Detail Dossier Card
+    const m = singleItem;
+    const cardX = 180;
+    const cardY = 190;
+    const cardW = 1240;
+    const cardH = 890;
+    roundedRect(ctx, cardX, cardY, cardW, cardH, 12);
+    ctx.fillStyle = 'rgba(15, 20, 28, 0.94)';
+    ctx.fill();
+    ctx.strokeStyle = m.unlocked ? '#48bb78' : 'rgba(236, 201, 75, 0.5)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Top icon and name
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 32px "ModernSegoeEmoji", "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(sanitizeEmojis(`${m.icon} [${m.tier}] ${m.name}`), cardX + 40, cardY + 60);
+
+    // Status pill
+    const pillText = m.unlocked ? '✅ 已达成生效 (UNLOCKED)' : `🔒 攻坚推进中 (${m.overallPercent}%)`;
+    const pillW = 240;
+    roundedRect(ctx, cardX + cardW - pillW - 40, cardY + 28, pillW, 42, 8);
+    ctx.fillStyle = m.unlocked ? 'rgba(72, 187, 120, 0.2)' : 'rgba(237, 137, 54, 0.2)';
+    ctx.fill();
+    ctx.strokeStyle = m.unlocked ? '#48bb78' : '#ed8936';
+    ctx.stroke();
+    ctx.fillStyle = m.unlocked ? '#68d391' : '#fbd38d';
+    ctx.font = '700 15px "ModernSegoeEmoji", "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(sanitizeEmojis(pillText), cardX + cardW - pillW / 2 - 40, cardY + 54);
+    ctx.textAlign = 'left';
+
+    // Description
+    ctx.fillStyle = '#cbd5e0';
+    ctx.font = '16px "ModernSegoeEmoji", "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(sanitizeEmojis(`📖 科技描述：${m.desc}`), cardX + 40, cardY + 110);
+
+    // Unlocks Box
+    roundedRect(ctx, cardX + 40, cardY + 135, cardW - 80, 50, 8);
+    ctx.fillStyle = 'rgba(236, 201, 75, 0.1)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(236, 201, 75, 0.35)';
+    ctx.stroke();
+    ctx.fillStyle = '#f6e05e';
+    ctx.font = '700 15px "ModernSegoeEmoji", "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(sanitizeEmojis(`🎁 核心特权与产出加成：${m.unlocks}`), cardX + 58, cardY + 166);
+
+    // Logic rule prompt
+    ctx.fillStyle = '#a0aec0';
+    ctx.font = '14px "ModernSegoeEmoji", "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(sanitizeEmojis(`💡 判定规则：${m.logic === 'AND' ? '需同时满足以下全部条件' : '满足以下任意 1 项条件即可达成'}`), cardX + 40, cardY + 215);
+
+    // Conditions
+    let cy = cardY + 245;
+    (m.conditions || []).forEach((c, idx) => {
+      roundedRect(ctx, cardX + 40, cy, cardW - 80, 110, 8);
+      ctx.fillStyle = c.met ? 'rgba(72, 187, 120, 0.08)' : 'rgba(26, 32, 44, 0.8)';
+      ctx.fill();
+      ctx.strokeStyle = c.met ? 'rgba(72, 187, 120, 0.35)' : 'rgba(255, 255, 255, 0.1)';
+      ctx.stroke();
+
+      ctx.fillStyle = c.met ? '#68d391' : '#e2e8f0';
+      ctx.font = '700 17px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${c.met ? '✅' : '⏳'} 指标 ${idx + 1}：${c.label}`, cardX + 60, cy + 34);
+
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`当前达成：${c.currentText} / 目标：${c.targetText} (${c.percent}%)`, cardX + 60, cy + 62);
+
+      // Mini bar
+      const cBarW = cardW - 200;
+      roundedRect(ctx, cardX + 60, cy + 74, cBarW, 16, 8);
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fill();
+      const cFill = Math.max(8, Math.round((c.percent / 100) * cBarW));
+      roundedRect(ctx, cardX + 60, cy + 74, cFill, 16, 8);
+      ctx.fillStyle = c.met ? '#48bb78' : '#4299e1';
+      ctx.fill();
+
+      cy += 125;
+    });
+
+  } else {
+    // 8 Milestone Cards in 4 columns x 2 rows
+    const cW = 370;
+    const cH = 440;
+    const gapX = 16;
+    const gapY = 20;
+
+    items.forEach((m, idx) => {
+      const col = idx % 4;
+      const row = Math.floor(idx / 4);
+      const x = 36 + col * (cW + gapX);
+      const y = 186 + row * (cH + gapY);
+
+      // Card frame
+      roundedRect(ctx, x, y, cW, cH, 10);
+      ctx.fillStyle = m.unlocked ? 'rgba(16, 32, 28, 0.94)' : 'rgba(18, 24, 32, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = m.unlocked ? 'rgba(72, 187, 120, 0.65)' : 'rgba(255, 255, 255, 0.12)';
+      ctx.lineWidth = m.unlocked ? 2 : 1;
+      ctx.stroke();
+
+      // Top Tag & Tier
+      roundedRect(ctx, x + 14, y + 14, 52, 24, 6);
+      ctx.fillStyle = m.unlocked ? 'rgba(72, 187, 120, 0.25)' : 'rgba(66, 153, 225, 0.2)';
+      ctx.fill();
+      ctx.fillStyle = m.unlocked ? '#68d391' : '#90cdf4';
+      ctx.font = '700 13px "ModernSegoeEmoji", "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(m.tier, x + 40, y + 31);
+      ctx.textAlign = 'left';
+
+      // Name & Icon
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 17px "ModernSegoeEmoji", "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(sanitizeEmojis(`${m.icon} ${m.name}`), x + 74, y + 32, 180);
+
+      // Status Pill
+      roundedRect(ctx, x + cW - 90, y + 14, 76, 24, 6);
+      ctx.fillStyle = m.unlocked ? 'rgba(72, 187, 120, 0.2)' : 'rgba(237, 137, 54, 0.15)';
+      ctx.fill();
+      ctx.fillStyle = m.unlocked ? '#68d391' : '#fbd38d';
+      ctx.font = '700 12px "ModernSegoeEmoji", "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(m.unlocked ? '已达成' : `${m.overallPercent}%`, x + cW - 52, y + 30);
+      ctx.textAlign = 'left';
+
+      // Description (wrapped)
+      ctx.fillStyle = '#a0aec0';
+      ctx.font = '13px "ModernSegoeEmoji", "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      wrapLine(ctx, sanitizeEmojis(m.desc), cW - 28).slice(0, 2).forEach((l, i) => {
+        ctx.fillText(l, x + 14, y + 66 + i * 18, cW - 28);
+      });
+
+      // Unlocks box
+      roundedRect(ctx, x + 12, y + 108, cW - 24, 46, 6);
+      ctx.fillStyle = 'rgba(236, 201, 75, 0.08)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(236, 201, 75, 0.2)';
+      ctx.stroke();
+      ctx.fillStyle = '#f6e05e';
+      ctx.font = '700 12px "ModernSegoeEmoji", "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      wrapLine(ctx, sanitizeEmojis(`🎁 特权：${m.unlocks}`), cW - 40).slice(0, 2).forEach((l, i) => {
+        ctx.fillText(l, x + 20, y + 126 + i * 16, cW - 40);
+      });
+
+      // Progress bar
+      const pY = y + 168;
+      roundedRect(ctx, x + 14, pY, cW - 28, 12, 6);
+      ctx.fillStyle = 'rgba(0,0,0,0.5)';
+      ctx.fill();
+      const fW = Math.max(6, Math.round((m.overallPercent / 100) * (cW - 28)));
+      roundedRect(ctx, x + 14, pY, fW, 12, 6);
+      ctx.fillStyle = m.unlocked ? '#48bb78' : '#3182ce';
+      ctx.fill();
+
+      // Condition items
+      let condY = y + 196;
+      (m.conditions || []).slice(0, 3).forEach((c) => {
+        roundedRect(ctx, x + 12, condY, cW - 24, 64, 6);
+        ctx.fillStyle = c.met ? 'rgba(72, 187, 120, 0.06)' : 'rgba(0, 0, 0, 0.25)';
+        ctx.fill();
+
+        ctx.fillStyle = c.met ? '#68d391' : '#cbd5e0';
+        ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`${c.met ? '✅' : '⏳'} ${c.label}`, x + 20, condY + 20, cW - 40);
+
+        ctx.fillStyle = '#a0aec0';
+        ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`${c.currentText} / ${c.targetText} (${c.percent}%)`, x + 20, condY + 38);
+
+        // mini bar
+        roundedRect(ctx, x + 20, condY + 46, cW - 40, 8, 4);
+        ctx.fillStyle = 'rgba(0,0,0,0.4)';
+        ctx.fill();
+        const mFill = Math.max(4, Math.round((c.percent / 100) * (cW - 40)));
+        roundedRect(ctx, x + 20, condY + 46, mFill, 8, 4);
+        ctx.fillStyle = c.met ? '#48bb78' : '#4299e1';
+        ctx.fill();
+
+        condY += 72;
+      });
+    });
+  }
+
+  // Bottom Command Tips Bar (Y = 1120, H = 50)
+  const botY = 1120;
+  roundedRect(ctx, 36, botY, 1528, 50, 8);
+  ctx.fillStyle = 'rgba(18, 24, 32, 0.95)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(236, 201, 75, 0.4)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#cbd5e0';
+  ctx.font = '14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💡 指令操作：发送【.里程碑 工业】查看工业赛道 | 【.里程碑 庄园】查看庄园商业 | 【.里程碑 <名称/ID>】查看单项技术档案与指标细则', 56, botY + 31);
+}
+
+function extractFactoryPipelines(scene) {
+  const machines = scene.machines || {};
+  const veins = scene.veins || [];
+  const veinMap = {};
+  veins.forEach((v) => { veinMap[v.coord || `${v.x},${v.y}`] = v; });
+
+  const dirDelta = {
+    '>': { dx: 1, dy: 0 },
+    '<': { dx: -1, dy: 0 },
+    'v': { dx: 0, dy: 1 },
+    '^': { dx: 0, dy: -1 }
+  };
+
+  const inDegree = {};
+  Object.keys(machines).forEach((k) => { inDegree[k] = 0; });
+  Object.entries(machines).forEach(([k, m]) => {
+    if (!m || m.isPart) return;
+    const parts = k.split(',');
+    const x = parseInt(parts[0], 10), y = parseInt(parts[1], 10);
+    const d = dirDelta[m.dir || '>'] || dirDelta['>'];
+    const tk = `${x + d.dx},${y + d.dy}`;
+    if (machines[tk]) inDegree[tk] = (inDegree[tk] || 0) + 1;
+  });
+
+  const startKeys = [];
+  // 1. Miners first
+  Object.entries(machines).forEach(([k, m]) => {
+    if (!m || m.isPart) return;
+    if (m.type === 'miner') startKeys.push(k);
+  });
+  // 2. Unconnected conveyors/generators/sources
+  Object.entries(machines).forEach(([k, m]) => {
+    if (!m || m.isPart) return;
+    if (m.type !== 'miner' && (inDegree[k] || 0) === 0) {
+      if (['conveyor', 'filter_conveyor', 'inverse_filter_conveyor', 'smelter', 'assembler'].includes(m.type)) {
+        startKeys.push(k);
+      }
+    }
+  });
+
+  const routes = [];
+  const globalSeen = new Set();
+
+  startKeys.forEach((startKey) => {
+    if (globalSeen.has(startKey)) return;
+    const waypoints = [];
+    let curKey = startKey;
+    const visited = new Set();
+
+    let curItem = 'iron_ore';
+    const startM = machines[startKey];
+    if (startM && startM.type === 'miner') {
+      const v = veinMap[startKey];
+      if (v && v.type) curItem = v.type;
+    } else if (startM && startM.buffer) {
+      const bKeys = Object.keys(startM.buffer);
+      if (bKeys.length > 0) curItem = bKeys[0];
+    }
+
+    while (curKey && !visited.has(curKey) && waypoints.length < 32) {
+      visited.add(curKey);
+      globalSeen.add(curKey);
+
+      const m = machines[curKey];
+      if (!m) break;
+      const parts = curKey.split(',');
+      const x = parseInt(parts[0], 10), y = parseInt(parts[1], 10);
+      const label = `${colToLetters(x)}${y}`;
+
+      let transformed = null;
+      let nextItem = curItem;
+
+      if (m.type === 'smelter') {
+        const recipeId = m.recipe || 'iron_plate';
+        const r = findIndustryRecipe(recipeId);
+        if (r) {
+          transformed = { from: curItem, to: r.output, type: 'smelt' };
+          nextItem = r.output;
+        }
+      } else if (m.type === 'assembler' || m.type === 'adv_assembler') {
+        const recipeId = m.recipe || 'iron_gear';
+        const r = findIndustryRecipe(recipeId);
+        if (r) {
+          transformed = { from: curItem, to: r.output, type: 'assemble' };
+          nextItem = r.output;
+        }
+      } else if (m.type === 'exporter') {
+        transformed = { from: curItem, to: 'warehouse', type: 'export' };
+      }
+
+      waypoints.push({
+        coord: curKey,
+        x, y, label,
+        machineType: m.type,
+        dir: m.dir || '>',
+        item: curItem,
+        nextItem,
+        transformed
+      });
+
+      curItem = nextItem;
+
+      if (m.type === 'exporter' || m.type === 'warehouse') {
+        break;
+      }
+
+      const d = dirDelta[m.dir || '>'] || dirDelta['>'];
+      const nextKey = `${x + d.dx},${y + d.dy}`;
+      if (machines[nextKey]) {
+        curKey = nextKey;
+      } else {
+        // check 2x2 target parent coord
+        let foundTarget = null;
+        Object.entries(machines).forEach(([mk, targetM]) => {
+          if ((targetM.size === '2x2' || targetM.w === 2) && (targetM.anchor || targetM.parentCoord)) {
+            if (mk === nextKey) foundTarget = targetM.anchor || targetM.parentCoord;
+          }
+        });
+        if (foundTarget && machines[foundTarget]) {
+          curKey = foundTarget;
+        } else {
+          break;
+        }
+      }
+    }
+
+    if (waypoints.length >= 2) {
+      routes.push({
+        id: `route_${routes.length + 1}`,
+        waypoints,
+        length: waypoints.length,
+        startItem: waypoints[0].item,
+        endItem: waypoints[waypoints.length - 1].nextItem
+      });
+    }
+  });
+
+  return routes;
+}
+
+const INDUSTRY_ITEM_COLORS = {
+  iron_ore: '#cbd5e0', copper_ore: '#ed8936', coal: '#4a5568', crude_oil: '#2d3748',
+  quartz: '#81e6d9', titanium_ore: '#63b3ed', uranium_ore: '#48bb78',
+  iron_plate: '#e2e8f0', copper_plate: '#f6ad55', steel_ingot: '#90cdf4',
+  plastic: '#e2e8f0', glass: '#81e6d9', titanium_alloy: '#63b3ed', enriched_uranium: '#48bb78',
+  iron_gear: '#ecc94b', copper_wire: '#ed8936', green_circuit: '#48bb78',
+  engine_unit: '#ed8936', solar_cell: '#4fd1c5', battery: '#48bb78', concrete: '#a0aec0',
+  red_circuit: '#f56565', electric_engine: '#f6e05e', construction_robot: '#63b3ed',
+  logistic_robot: '#b794f4', uranium_fuel_cell: '#68d391', fiber_optic: '#81e6d9',
+  blue_circuit: '#4299e1', quantum_cpu: '#b794f4', fusion_reactor_core: '#f6ad55',
+  antimatter_capsule: '#d6bcfa', dyson_sphere_component: '#ffd700', warehouse: '#9f7aea'
+};
+const itemColorMap = INDUSTRY_ITEM_COLORS;
+
+function drawContinuousPipelineTracks(ctx, scene, routes, phi, frameIndex, totalFrames, tileStartX, tileStartY, tileW, tileH) {
+  if (!routes || routes.length === 0) return;
+  const wx = (c) => tileStartX + (c - 1) * tileW + tileW / 2;
+  const wy = (r) => tileStartY + (r - 1) * tileH + tileH / 2;
+  const flowScale = Math.min(1, Math.max(0.55, tileW / 35));
+
+  routes.forEach((route) => {
+    const wps = route.waypoints;
+    const L = wps.length;
+    if (L < 2) return;
+
+    // Glowing centerline connection between nodes
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(wx(wps[0].x), wy(wps[0].y));
+    for (let i = 1; i < L; i++) {
+      ctx.lineTo(wx(wps[i].x), wy(wps[i].y));
+    }
+    ctx.strokeStyle = 'rgba(72, 187, 120, 0.28)';
+    ctx.lineWidth = 3.5 * flowScale;
+    ctx.stroke();
+
+    // Flowing neon directional dash pulses
+    ctx.setLineDash([Math.round(4 * flowScale), Math.round(6 * flowScale)]);
+    ctx.lineDashOffset = -phi * 36;
+    ctx.strokeStyle = 'rgba(104, 211, 145, 0.85)';
+    ctx.lineWidth = 1.6 * flowScale;
+    ctx.stroke();
+    ctx.restore();
+  });
+}
+
+function drawContinuousPipelineCargoPackets(ctx, scene, routes, phi, frameIndex, totalFrames, tileStartX, tileStartY, tileW, tileH) {
+  if (!routes || routes.length === 0) return;
+  const wx = (c) => tileStartX + (c - 1) * tileW + tileW / 2;
+  const wy = (r) => tileStartY + (r - 1) * tileH + tileH / 2;
+  const flowScale = Math.min(1, Math.max(0.55, tileW / 35));
+
+  routes.forEach((route) => {
+    const wps = route.waypoints;
+    const L = wps.length;
+    if (L < 2) return;
+
+    const numPackets = Math.max(1, Math.min(3, Math.floor(L / 3)));
+    for (let p = 0; p < numPackets; p++) {
+      const prog = (phi + p / numPackets) % 1.0;
+      const u = prog * (L - 1);
+      const idx = Math.min(L - 2, Math.floor(u));
+      const alpha = u - idx;
+      const curWp = wps[idx];
+      const nextWp = wps[idx + 1];
+
+      const cx = wx(curWp.x) * (1 - alpha) + wx(nextWp.x) * alpha;
+      const cy = wy(curWp.y) * (1 - alpha) + wy(nextWp.y) * alpha;
+
+      const cargoItem = alpha < 0.5 ? curWp.item : curWp.nextItem;
+      const cColor = INDUSTRY_ITEM_COLORS[cargoItem] || '#ecc94b';
+
+      ctx.save();
+      // Outer aura glow
+      ctx.beginPath();
+      ctx.arc(cx, cy, 7.5 * flowScale, 0, Math.PI * 2);
+      ctx.fillStyle = hexToRgba(cColor, 0.42);
+      ctx.fill();
+
+      // Inner cargo core sphere
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.2 * flowScale, 0, Math.PI * 2);
+      ctx.fillStyle = cColor;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.2 * flowScale;
+      ctx.stroke();
+
+      // Transformation Special Effects
+      if (curWp.machineType === 'smelter' && alpha < 0.35) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 9.5 * flowScale, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(237, 137, 54, 0.7)';
+        ctx.fill();
+      }
+      if ((curWp.machineType === 'assembler' || curWp.machineType === 'adv_assembler') && alpha < 0.35) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, 9.5 * flowScale, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(66, 153, 225, 0.7)';
+        ctx.fill();
+      }
+      if (nextWp.machineType === 'exporter' && alpha > 0.6) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, (8 + (frameIndex % 4) * 2.5) * flowScale, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(159, 122, 234, 0.9)';
+        ctx.lineWidth = 1.8 * flowScale;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  });
+}
+
+function drawContinuousPipelineFlows(ctx, scene, routes, phi, frameIndex, totalFrames, tileStartX, tileStartY, tileW, tileH) {
+  drawContinuousPipelineTracks(ctx, scene, routes, phi, frameIndex, totalFrames, tileStartX, tileStartY, tileW, tileH);
+  drawContinuousPipelineCargoPackets(ctx, scene, routes, phi, frameIndex, totalFrames, tileStartX, tileStartY, tileW, tileH);
+}
+
+function drawIndustryPreviewFrame(ctx, scene, frameIndex = 0, totalFrames = 8) {
+  const analysis = scene.analysis || {
+    score: 100,
+    grade: 'S',
+    gradeLabel: '极速畅通',
+    gradeColor: '#48bb78',
+    totalMiners: 0,
+    activeMiners: 0,
+    blockedMiners: 0,
+    noVeinMiners: 0,
+    totalConveyors: 0,
+    filterConveyors: 0,
+    inverseFilterConveyors: 0,
+    carryingConveyors: 0,
+    totalRouters: 0,
+    totalCrossings: 0,
+    totalSmelters: 0,
+    activeSmelters: 0,
+    totalAssemblers: 0,
+    activeAssemblers: 0,
+    totalExporters: 0,
+    totalWarehouses: 0,
+    advice: ['💡 产线当前处于建设初期，放置更多采矿机与传送带开启自动化！']
+  };
+
+  const W = 1200, H = 900;
+  // Background
+  ctx.fillStyle = '#0c1016';
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle sci-fi tech grid lines
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.025)';
+  ctx.lineWidth = 1;
+  for (let gx = 40; gx < W; gx += 40) {
+    ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke();
+  }
+  for (let gy = 40; gy < H; gy += 40) {
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
+  }
+  ctx.restore();
+
+  // Top Header (X = 24, Y = 16, W = 1152, H = 62)
+  roundedRect(ctx, 24, 16, 1152, 62, 8);
+  ctx.fillStyle = 'rgba(16, 21, 28, 0.95)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Orange Accent Bar
+  ctx.fillStyle = '#e57e25';
+  ctx.fillRect(40, 27, 5, 40);
+
+  // Title & Subtitle
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#f7f3ea';
+  ctx.font = '700 22px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🎬 异星工业复合体 · 产线动态全息预览', 56, 50);
+
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`${scene.name || scene.playerName || '指挥官'} 的工业产线 | 走向追踪 · 采矿掘进 · 支配器分流 · 深度诊断`, 56, 68);
+
+  // Right Header Status
+  const livePulse = 0.4 + 0.6 * Math.abs(Math.sin((frameIndex / totalFrames) * Math.PI));
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(885, 47, 4.5, 0, Math.PI * 2);
+  ctx.fillStyle = `rgba(72, 187, 120, ${livePulse})`;
+  ctx.fill();
+  ctx.restore();
+
+  ctx.fillStyle = '#48bb78';
+  ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`LIVE 仿真回放 [ 帧 ${frameIndex + 1}/${totalFrames} ]`, 896, 51);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = analysis.gradeColor || '#48bb78';
+  ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`${analysis.score || 100}分 [ ${analysis.grade || 'S'}级 · ${analysis.gradeLabel || '极速畅通'} ]`, 1156, 42);
+
+  ctx.fillStyle = '#f3c969';
+  ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`💰 资金: ${(scene.coins != null ? scene.coins : 0).toLocaleString()} 币`, 1156, 62);
+  ctx.textAlign = 'left';
+
+  // Left/Center: Factory Grid Canvas (X = 24, Y = 88, W = 756, H = 796)
+  const gridBoxX = 24, gridBoxY = 88, gridBoxW = 756, gridBoxH = 796;
+  roundedRect(ctx, gridBoxX, gridBoxY, gridBoxW, gridBoxH, 10);
+  ctx.fillStyle = 'rgba(14, 18, 24, 0.96)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Subheader banner in factory grid
+  roundedRect(ctx, gridBoxX + 10, gridBoxY + 10, gridBoxW - 20, 32, 6);
+  ctx.fillStyle = 'rgba(229, 126, 37, 0.12)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.3)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#e57e25';
+  ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('📐【自动化流水线阵列 · 动态物料流向追踪】', gridBoxX + 20, gridBoxY + 31);
+
+  const cols = Math.min(30, Math.max(10, scene.unlockedCols || 10));
+  const rows = Math.min(30, Math.max(10, scene.unlockedRows || 10));
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#cbd5e0';
+  ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`已解锁: ${scene.unlockedTiles || 100}/900 格 (${cols}×${rows})`, gridBoxX + gridBoxW - 20, gridBoxY + 31);
+  ctx.textAlign = 'left';
+
+  // Grid Dimensions
+  const tileStartX = gridBoxX + 14;
+  const tileStartY = gridBoxY + 48;
+  const availW = gridBoxW - 28;
+  const availH = gridBoxH - 58;
+  const tileW = Math.floor(availW / cols);
+  const tileH = Math.floor(availH / rows);
+  const isDenseGrid = cols > 20 || rows > 20;
+
+  let unlockedMap = scene.unlockedMap || {};
+  if (!unlockedMap || Object.keys(unlockedMap).length === 0) {
+    unlockedMap = {};
+    const defaultCols = Math.min(30, Math.max(10, scene.unlockedCols || 10));
+    const defaultRows = Math.min(30, Math.max(10, scene.unlockedRows || 10));
+    for (let x = 1; x <= defaultCols; x++) {
+      for (let y = 1; y <= defaultRows; y++) {
+        unlockedMap[`${x},${y}`] = true;
+      }
+    }
+  }
+  const machines = scene.machines || {};
+  const veins = scene.veins || [];
+  const veinMap = {};
+  veins.forEach((v) => { veinMap[v.coord || `${v.x},${v.y}`] = v; });
+
+  const pipelines = extractFactoryPipelines(scene);
+  const pipelineTileSet = new Set();
+  pipelines.forEach((p) => p.waypoints.forEach((wp) => pipelineTileSet.add(wp.coord)));
+
+  const machineDefMap = {
+    miner: { name: '矿机', icon: '⛏️', color: '#ecc94b', bg: 'rgba(236, 201, 75, 0.22)' },
+    conveyor: { name: '皮带', icon: '', color: '#a0aec0', bg: 'rgba(74, 85, 104, 0.45)' },
+    filter_conveyor: { name: '筛选', icon: '⎇', color: '#ed8936', bg: 'rgba(237, 137, 54, 0.3)' },
+    inverse_filter_conveyor: { name: '反筛', icon: '⧡', color: '#dd6b20', bg: 'rgba(221, 107, 32, 0.3)' },
+    router: { name: '路由', icon: '🔀', color: '#38b2ac', bg: 'rgba(56, 178, 172, 0.25)' },
+    crossing: { name: '交叉', icon: '➕', color: '#9f7aea', bg: 'rgba(159, 122, 234, 0.25)' },
+    smelter: { name: '熔炉', icon: '🔥', color: '#e53e3e', bg: 'rgba(229, 62, 62, 0.25)' },
+    assembler: { name: '组装', icon: '⚙️', color: '#3182ce', bg: 'rgba(49, 130, 206, 0.25)' },
+    warehouse: { name: '仓库', icon: '📦', color: '#319795', bg: 'rgba(49, 151, 149, 0.25)' },
+    exporter: { name: '终端', icon: '🛸', color: '#805ad5', bg: 'rgba(128, 90, 213, 0.28)' },
+    generator: { name: '电站', icon: '⚡', color: '#d69e2e', bg: 'rgba(214, 158, 46, 0.25)' },
+    solar_panel: { name: '光伏', icon: '☀️', color: '#4299e1', bg: 'rgba(66, 153, 225, 0.25)' }
+  };
+
+  const veinColorMap = {
+    iron_ore: { name: '铁矿', color: '#a0aec0', border: '#cbd5e0' },
+    copper_ore: { name: '铜矿', color: '#ed8936', border: '#f6ad55' },
+    coal: { name: '原煤', color: '#4a5568', border: '#718096' },
+    crude_oil: { name: '原油', color: '#2d3748', border: '#4a5568' },
+    quartz: { name: '石英', color: '#81e6d9', border: '#b2f5ea' },
+    titanium_ore: { name: '钛矿', color: '#63b3ed', border: '#90cdf4' },
+    uranium_ore: { name: '铀矿', color: '#48bb78', border: '#68d391' }
+  };
+
+  const phi = frameIndex / totalFrames;
+
+  for (let r = 1; r <= rows; r++) {
+    for (let c = 1; c <= cols; c++) {
+      const x = tileStartX + (c - 1) * tileW;
+      const y = tileStartY + (r - 1) * tileH;
+      const coordKey = `${c},${r}`;
+      const isUnlocked = Boolean(unlockedMap[coordKey]) || Boolean(machines[coordKey]) || (c <= 10 && r <= 10);
+      const coordLabel = `${colToLetters(c)}${r}`;
+
+      roundedRect(ctx, x + 1, y + 1, tileW - 2, tileH - 2, isDenseGrid ? 2 : 3);
+
+      if (!isUnlocked) {
+        ctx.fillStyle = 'rgba(12, 15, 18, 0.85)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+        ctx.font = isDenseGrid ? '8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '10px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('🔒', x + tileW / 2, y + tileH / 2 + (isDenseGrid ? 2 : 3));
+        ctx.textAlign = 'left';
+        continue;
+      }
+
+      ctx.fillStyle = 'rgba(20, 26, 34, 0.9)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
+      ctx.font = isDenseGrid ? '700 6.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(coordLabel, x + (isDenseGrid ? 2 : 3), y + (isDenseGrid ? 7 : 9));
+
+      // Vein Rendering
+      const vein = veinMap[coordKey];
+      if (vein) {
+        const vDef = veinColorMap[vein.type] || { name: '矿脉', color: '#e2e8f0', border: '#edf2f7' };
+        ctx.save();
+        ctx.beginPath();
+        const veinGlow = Math.sin(phi * Math.PI * 2) * (isDenseGrid ? 0.8 : 1.5);
+        ctx.arc(x + tileW / 2, y + tileH / 2, Math.max(2, Math.min(tileW, tileH) * (isDenseGrid ? 0.28 : 0.3) + veinGlow), 0, Math.PI * 2);
+        ctx.fillStyle = hexToRgba(vDef.color, 0.22);
+        ctx.fill();
+        ctx.strokeStyle = hexToRgba(vDef.border, 0.55);
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.fillStyle = vDef.color;
+        ctx.font = isDenseGrid ? '700 6.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(vDef.name, x + tileW / 2, y + tileH - (isDenseGrid ? 2 : 3));
+        ctx.textAlign = 'left';
+      }
+    }
+  }
+
+  // Pass 2: Continuous Pipeline Transport Tracks
+  drawContinuousPipelineTracks(ctx, scene, pipelines, phi, frameIndex, totalFrames, tileStartX, tileStartY, tileW, tileH);
+
+  // Pass 3: Machine Rendering Layer
+  for (let r = 1; r <= rows; r++) {
+    for (let c = 1; c <= cols; c++) {
+      const coordKey = `${c},${r}`;
+      if (!unlockedMap[coordKey] && !machines[coordKey] && !(c <= 10 && r <= 10)) continue;
+      const m = machines[coordKey];
+      if (!m || m.isPart) continue;
+
+      const x = tileStartX + (c - 1) * tileW;
+      const y = tileStartY + (r - 1) * tileH;
+      const vein = veinMap[coordKey];
+      const is2x2 = Boolean(m.size === '2x2' || m.type === 'exporter' || m.type === 'adv_assembler' || m.w === 2 || (m.type === 'warehouse' && m.capacity > 1000));
+      const mDef = machineDefMap[m.type] || { name: m.type, icon: '⚙️', color: '#e2e8f0', bg: 'rgba(255, 255, 255, 0.15)' };
+      const boxW = is2x2 ? (tileW * 2 - (isDenseGrid ? 2 : 4)) : (tileW - (isDenseGrid ? 2 : 4));
+      const boxH = is2x2 ? (tileH * 2 - (isDenseGrid ? 2 : 4)) : (tileH - (isDenseGrid ? 2 : 4));
+      const centerX = is2x2 ? (x + tileW) : (x + tileW / 2);
+      const centerY = is2x2 ? (y + tileH) : (y + tileH / 2);
+
+      roundedRect(ctx, x + (isDenseGrid ? 1 : 2), y + (isDenseGrid ? 1 : 2), boxW, boxH, isDenseGrid ? (is2x2 ? 4 : 2) : (is2x2 ? 6 : 3));
+      ctx.fillStyle = mDef.bg;
+      ctx.fill();
+      ctx.strokeStyle = mDef.color;
+      ctx.lineWidth = is2x2 ? 2 : 1.5;
+      ctx.stroke();
+      ctx.textAlign = 'center';
+
+          // 1. Conveyor Family (Moving Arrow Flow + Moving Cargo Items)
+          if (m.type === 'conveyor' || m.type === 'filter_conveyor' || m.type === 'inverse_filter_conveyor') {
+            const dir = m.dir || '>';
+            const dirSymbols = { '^': '▲', 'v': '▼', '<': '◄', '>': '►' };
+            const arrow = dirSymbols[dir] || '►';
+            const arrowColor = (m.type === 'inverse_filter_conveyor' || m.filterMode === 'inverse') ? '#dd6b20' : ((m.type === 'filter_conveyor' || m.filter) ? '#ed8936' : '#f6e05e');
+
+            // Draw traveling direction arrows (2 wave chevrons moving along dir)
+            const p1 = (phi + 0.15) % 1.0;
+            const p2 = (phi + 0.65) % 1.0;
+            let a1x = x + tileW / 2, a1y = y + tileH / 2 + (isDenseGrid ? 1 : 2);
+            let a2x = x + tileW / 2, a2y = y + tileH / 2 + (isDenseGrid ? 1 : 2);
+
+            const arrowPad = isDenseGrid ? 2 : 4;
+            if (dir === '>') {
+              a1x = x + arrowPad + p1 * (tileW - arrowPad * 2);
+              a2x = x + arrowPad + p2 * (tileW - arrowPad * 2);
+            } else if (dir === '<') {
+              a1x = x + arrowPad + (1.0 - p1) * (tileW - arrowPad * 2);
+              a2x = x + arrowPad + (1.0 - p2) * (tileW - arrowPad * 2);
+            } else if (dir === 'v') {
+              a1y = y + arrowPad + p1 * (tileH - arrowPad * 2);
+              a2y = y + arrowPad + p2 * (tileH - arrowPad * 2);
+            } else if (dir === '^') {
+              a1y = y + arrowPad + (1.0 - p1) * (tileH - arrowPad * 2);
+              a2y = y + arrowPad + (1.0 - p2) * (tileH - arrowPad * 2);
+            }
+
+            ctx.font = isDenseGrid ? '700 9px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillStyle = hexToRgba(arrowColor, 0.9);
+            ctx.fillText(arrow, a1x, a1y);
+            ctx.fillStyle = hexToRgba(arrowColor, 0.45);
+            ctx.fillText(arrow, a2x, a2y);
+
+            // Filter indicator icon & route badge
+            if (m.type === 'filter_conveyor' || m.type === 'inverse_filter_conveyor' || m.filter) {
+              const isInv = (m.type === 'inverse_filter_conveyor' || m.filterMode === 'inverse');
+              const targetDest = m.filterTarget || (isInv ? 'side' : 'front');
+              let badge = isInv ? '⧡反' : '⎇筛';
+              if (m.filter) {
+                const fItem = findIndustryItem(m.filter) || { name: m.filter };
+                badge = `${fItem.name.slice(0, 2)}➔${targetDest === 'front' ? '前' : '侧'}`;
+              }
+              const fBadgeH = isDenseGrid ? 9 : 11;
+              roundedRect(ctx, x + 2, y + 2, tileW - 4, fBadgeH, 2);
+              ctx.fillStyle = isInv ? 'rgba(221, 107, 32, 0.92)' : 'rgba(237, 137, 54, 0.92)';
+              ctx.fill();
+              ctx.fillStyle = '#ffffff';
+              ctx.font = isDenseGrid ? '700 6px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 7px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+              ctx.fillText(badge, x + tileW / 2, y + (isDenseGrid ? 7 : 9));
+
+              const frontDir = m.dir || '>';
+              const perpDirs = (frontDir === '>' || frontDir === '<') ? ['v', '^'] : ['>', '<'];
+              const sDir = m.sideDir || perpDirs[0];
+              const sArrow = dirSymbols[sDir] || '▼';
+              let saX = x + tileW / 2, saY = y + tileH / 2;
+              const sOff = isDenseGrid ? 6 : 10;
+              if (sDir === 'v') saY += sOff;
+              else if (sDir === '^') saY -= (isDenseGrid ? 4 : 6);
+              else if (sDir === '>') saX += sOff;
+              else if (sDir === '<') saX -= sOff;
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+              ctx.font = isDenseGrid ? '700 7px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 9px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+              ctx.fillText(sArrow, saX, saY);
+            }
+
+            // Moving Product Cargo Particles (产物移动)
+            const buf = m.buffer || {};
+            const bufItems = Object.entries(buf).filter(e => e[1] > 0);
+            const bufCnt = bufItems.reduce((s, c) => s + c[1], 0);
+
+            if (bufCnt > 0) {
+              const topItem = bufItems[0][0];
+              const pColor = itemColorMap[topItem] || '#68d391';
+              const itemPhase = (phi + 0.4) % 1.0;
+              let px = x + tileW / 2, py = y + tileH / 2;
+              const pPad = isDenseGrid ? 2 : 4;
+              if (dir === '>') px = x + pPad + itemPhase * (tileW - pPad * 2);
+              else if (dir === '<') px = x + pPad + (1.0 - itemPhase) * (tileW - pPad * 2);
+              else if (dir === 'v') py = y + pPad + itemPhase * (tileH - pPad * 2);
+              else if (dir === '^') py = y + pPad + (1.0 - itemPhase) * (tileH - pPad * 2);
+
+              ctx.save();
+              ctx.beginPath();
+              ctx.arc(px, py, isDenseGrid ? 2.2 : 3.2, 0, Math.PI * 2);
+              ctx.fillStyle = pColor;
+              ctx.fill();
+              ctx.strokeStyle = '#ffffff';
+              ctx.lineWidth = isDenseGrid ? 0.6 : 0.8;
+              ctx.stroke();
+              ctx.restore();
+
+              ctx.fillStyle = '#68d391';
+              ctx.font = isDenseGrid ? '700 6.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+              ctx.fillText(`+${bufCnt}`, x + tileW / 2, y + tileH - (isDenseGrid ? 2 : 3));
+            }
+          }
+          // 2. Miner (Vibration + Ore Output Particles)
+          else if (m.type === 'miner') {
+            const vOff = frameIndex % 2 === 0 ? 1 : -1;
+            ctx.fillStyle = '#ffffff';
+            ctx.font = isDenseGrid ? '9px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText('⛏️', x + tileW / 2 + vOff, y + tileH / 2 - (isDenseGrid ? 1 : 2));
+
+            // Mineral particle burst towards output dir
+            const od = m.dir || '>';
+            const sparkDist = (phi * 0.45) * Math.min(tileW, tileH);
+            let sx = x + tileW / 2, sy = y + tileH / 2;
+            if (od === '>') sx += sparkDist;
+            else if (od === '<') sx -= sparkDist;
+            else if (od === 'v') sy += sparkDist;
+            else if (od === '^') sy -= sparkDist;
+
+            const vDef = vein ? (veinColorMap[vein.type] || { name: '矿脉', color: '#cbd5e0' }) : null;
+            ctx.beginPath();
+            ctx.arc(sx, sy, isDenseGrid ? 1.5 : 2, 0, Math.PI * 2);
+            ctx.fillStyle = vDef ? vDef.color : '#ecc94b';
+            ctx.fill();
+
+            if (vein && vDef) {
+              ctx.fillStyle = vDef.color;
+              ctx.font = isDenseGrid ? '700 6.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+              ctx.fillText(vDef.name, x + tileW / 2, y + tileH - (isDenseGrid ? 2 : 4));
+            } else {
+              ctx.save();
+              ctx.strokeStyle = 'rgba(252, 129, 129, 0.75)';
+              ctx.lineWidth = isDenseGrid ? 1 : 1.2;
+              ctx.strokeRect(x + (isDenseGrid ? 1 : 2), y + (isDenseGrid ? 1 : 2), tileW - (isDenseGrid ? 2 : 4), tileH - (isDenseGrid ? 2 : 4));
+              ctx.restore();
+
+              ctx.fillStyle = '#fc8181';
+              ctx.font = isDenseGrid ? '700 6.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+              ctx.fillText('无矿', x + tileW / 2, y + tileH - (isDenseGrid ? 2 : 4));
+            }
+          }
+          // 3. Router (3-Way Round Robin Output Animation)
+          else if (m.type === 'router') {
+            ctx.fillStyle = '#ffffff';
+            ctx.font = isDenseGrid ? '9px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText('🔀', x + tileW / 2, y + tileH / 2 - (isDenseGrid ? 1 : 2));
+
+            // Active output port cycling highlight (frameIndex % 3)
+            const activePort = frameIndex % 3;
+            const pOffsets = [
+              { dx: tileW / 2 - (isDenseGrid ? 3 : 4), dy: 0 },
+              { dx: -(tileW / 2 - (isDenseGrid ? 3 : 4)), dy: 0 },
+              { dx: 0, dy: tileH / 2 - (isDenseGrid ? 3 : 4) }
+            ];
+            const po = pOffsets[activePort];
+            ctx.beginPath();
+            ctx.arc(x + tileW / 2 + po.dx, y + tileH / 2 + po.dy, isDenseGrid ? 1.5 : 2, 0, Math.PI * 2);
+            ctx.fillStyle = '#4fd1c5';
+            ctx.fill();
+
+            ctx.fillStyle = mDef.color;
+            ctx.font = isDenseGrid ? '700 6.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText(mDef.name, x + tileW / 2, y + tileH - (isDenseGrid ? 2 : 4));
+          }
+          // 4. Crossing (Orthogonal Dual Flow Passing Animation)
+          else if (m.type === 'crossing') {
+            ctx.fillStyle = '#ffffff';
+            ctx.font = isDenseGrid ? '9px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText('➕', x + tileW / 2, y + tileH / 2 - (isDenseGrid ? 1 : 2));
+
+            const cPad = isDenseGrid ? 2 : 3;
+            const hDotX = x + cPad + phi * (tileW - cPad * 2);
+            const vDotY = y + cPad + phi * (tileH - cPad * 2);
+            const cDotR = isDenseGrid ? 1.3 : 1.8;
+            ctx.beginPath(); ctx.arc(hDotX, y + tileH / 2, cDotR, 0, Math.PI * 2); ctx.fillStyle = '#9f7aea'; ctx.fill();
+            ctx.beginPath(); ctx.arc(x + tileW / 2, vDotY, cDotR, 0, Math.PI * 2); ctx.fillStyle = '#b794f4'; ctx.fill();
+
+            ctx.fillStyle = mDef.color;
+            ctx.font = isDenseGrid ? '700 6.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText(mDef.name, x + tileW / 2, y + tileH - (isDenseGrid ? 2 : 4));
+          }
+          // 5. Smelter (Pulsing Flame & Glow Aura)
+          else if (m.type === 'smelter') {
+            const dirSymbols = { '^': '▲', 'v': '▼', '<': '◄', '>': '►' };
+            const mDir = m.dir || '>';
+            const outArrow = dirSymbols[mDir] || '►';
+
+            let pipX = x + tileW / 2, pipY = y + tileH / 2;
+            const sPipPad = isDenseGrid ? 3 : 5;
+            if (mDir === '>') pipX = x + tileW - sPipPad;
+            else if (mDir === '<') pipX = x + sPipPad;
+            else if (mDir === '^') pipY = y + sPipPad;
+            else if (mDir === 'v') pipY = y + tileH - sPipPad;
+
+            ctx.save();
+            ctx.fillStyle = '#48bb78';
+            ctx.font = isDenseGrid ? '700 7px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 9px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText(outArrow, pipX, pipY);
+            ctx.restore();
+
+            const flamePulse = Math.sin(phi * Math.PI * 2);
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(x + tileW / 2, y + tileH / 2 - (isDenseGrid ? 1 : 2), Math.max(2, (isDenseGrid ? 6 : 9) + flamePulse * (isDenseGrid ? 1.5 : 2.5)), 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(229, 62, 62, ${0.2 + flamePulse * 0.1})`;
+            ctx.fill();
+            ctx.restore();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = `${(isDenseGrid ? 9 : 13) + Math.round(flamePulse * (isDenseGrid ? 1 : 2))}px "Segoe UI Emoji", "Microsoft YaHei", sans-serif`;
+            ctx.fillText('🔥', x + tileW / 2, y + tileH / 2 - (isDenseGrid ? 1 : 2));
+
+            ctx.fillStyle = mDef.color;
+            ctx.font = isDenseGrid ? '700 6.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            let label = mDef.name;
+            if (m.recipe) {
+              const rItem = findIndustryRecipe(m.recipe);
+              if (rItem) label = rItem.name.slice(0, 3);
+            }
+            label = `${label}${outArrow}`;
+            ctx.fillText(label, x + tileW / 2, y + tileH - (isDenseGrid ? 2 : 4));
+          }
+          // 6. Assembler / Adv_Assembler (Rotating Gear Animation)
+          else if (m.type === 'assembler' || m.type === 'adv_assembler') {
+            const dirSymbols = { '^': '▲', 'v': '▼', '<': '◄', '>': '►' };
+            const mDir = m.dir || '>';
+            const outArrow = dirSymbols[mDir] || '►';
+
+            let pipX = centerX, pipY = centerY;
+            const aPipPad = isDenseGrid ? (is2x2 ? 6 : 3) : (is2x2 ? 8 : 5);
+            if (mDir === '>') pipX = x + (is2x2 ? tileW * 2 : tileW) - aPipPad;
+            else if (mDir === '<') pipX = x + aPipPad;
+            else if (mDir === '^') pipY = y + aPipPad;
+            else if (mDir === 'v') pipY = y + (is2x2 ? tileH * 2 : tileH) - aPipPad;
+
+            ctx.save();
+            ctx.fillStyle = '#48bb78';
+            ctx.font = isDenseGrid ? (is2x2 ? '700 10px' : '700 7px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : (is2x2 ? '700 13px' : '700 9px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText(outArrow, pipX, pipY);
+            ctx.restore();
+
+            const iconY = centerY - (isDenseGrid ? (is2x2 ? 4 : 1) : (is2x2 ? 6 : 2));
+            ctx.save();
+            ctx.translate(centerX, iconY);
+            ctx.rotate((frameIndex / totalFrames) * Math.PI * 2);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = isDenseGrid ? (is2x2 ? '17px' : '9px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : (is2x2 ? '24px' : '13px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText('⚙️', 0, isDenseGrid ? (is2x2 ? 5 : 3) : (is2x2 ? 7 : 4));
+            ctx.restore();
+
+            ctx.fillStyle = mDef.color;
+            ctx.font = isDenseGrid ? (is2x2 ? '700 8px' : '700 6.5px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : (is2x2 ? '700 11px' : '700 8px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            let label = is2x2 ? '[2x2]组装' : mDef.name;
+            if (m.recipe) {
+              const rItem = findIndustryRecipe(m.recipe);
+              if (rItem) label = rItem.name.slice(0, 3);
+            }
+            label = `${label}${outArrow}`;
+            ctx.fillText(label, centerX, is2x2 ? (centerY + (isDenseGrid ? 9 : 13)) : (y + tileH - (isDenseGrid ? 2 : 4)));
+          }
+          // 7. Exporter (Teleport Warp Ripple)
+          else if (m.type === 'exporter') {
+            const rippleCenterY = centerY - (isDenseGrid ? 3 : 5);
+            const baseRippleR = (isDenseGrid ? 6 : 10);
+            const rippleR = baseRippleR + (frameIndex % 4) * (isDenseGrid ? 3 : 5);
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(centerX, rippleCenterY, rippleR, 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(183, 148, 244, ${0.8 - (frameIndex % 4) * 0.2})`;
+            ctx.lineWidth = isDenseGrid ? 1.2 : 1.6;
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = isDenseGrid ? '18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '24px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText('🛸', centerX, rippleCenterY);
+
+            ctx.fillStyle = mDef.color;
+            ctx.font = isDenseGrid ? '700 8px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText('[2x2]终端', centerX, centerY + (isDenseGrid ? 9 : 13));
+          }
+          // 8. Other Machines
+          else {
+            const dirSymbols = { '^': '▲', 'v': '▼', '<': '◄', '>': '►' };
+            const mDir = m.dir || '>';
+            const outArrow = dirSymbols[mDir] || '►';
+
+            if (['warehouse', 'generator'].includes(m.type)) {
+              let pipX = centerX, pipY = centerY;
+              const oPipPad = isDenseGrid ? (is2x2 ? 6 : 3) : (is2x2 ? 8 : 5);
+              if (mDir === '>') pipX = x + (is2x2 ? tileW * 2 : tileW) - oPipPad;
+              else if (mDir === '<') pipX = x + oPipPad;
+              else if (mDir === '^') pipY = y + oPipPad;
+              else if (mDir === 'v') pipY = y + (is2x2 ? tileH * 2 : tileH) - oPipPad;
+
+              ctx.save();
+              ctx.fillStyle = '#48bb78';
+              ctx.font = isDenseGrid ? (is2x2 ? '700 10px' : '700 7px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : (is2x2 ? '700 13px' : '700 9px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+              ctx.fillText(outArrow, pipX, pipY);
+              ctx.restore();
+            }
+
+            ctx.fillStyle = '#ffffff';
+            ctx.font = isDenseGrid ? (is2x2 ? '17px' : '9px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : (is2x2 ? '24px' : '13px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText(mDef.icon, centerX, centerY - (isDenseGrid ? (is2x2 ? 4 : 1) : (is2x2 ? 6 : 2)));
+
+            ctx.fillStyle = mDef.color;
+            ctx.font = isDenseGrid ? (is2x2 ? '700 8px' : '700 6.5px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : (is2x2 ? '700 11px' : '700 8px') + ' "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            let label = mDef.name;
+            if (m.type === 'warehouse' && is2x2) label = '[2x2]巨构仓';
+            else if (is2x2) label = `[2x2]${label}`;
+            if (['warehouse', 'generator'].includes(m.type)) {
+              label = `${label}${outArrow}`;
+            }
+            ctx.fillText(label, centerX, is2x2 ? (centerY + (isDenseGrid ? 9 : 13)) : (y + tileH - (isDenseGrid ? 2 : 4)));
+          }
+
+          // In/Out Buffer Indicators
+          const outBufCnt = Object.values(m.outBuffer || {}).reduce((s, c) => s + c, 0);
+          const inBufCnt = Object.values(m.buffer || {}).reduce((s, c) => s + c, 0);
+          const bRight = x + (is2x2 ? tileW * 2 : tileW) - (isDenseGrid ? 6 : 10);
+          if (outBufCnt > 0) {
+            ctx.fillStyle = '#68d391';
+            ctx.font = isDenseGrid ? '700 6px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 7px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText(`▲${outBufCnt}`, bRight, y + (isDenseGrid ? 6 : 8));
+          } else if (inBufCnt > 0) {
+            ctx.fillStyle = '#63b3ed';
+            ctx.font = isDenseGrid ? '700 6px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '700 7px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+            ctx.fillText(`▼${inBufCnt}`, x + (isDenseGrid ? 6 : 10), y + (isDenseGrid ? 6 : 8));
+          }
+
+          ctx.textAlign = 'left';
+    }
+  }
+
+  // Pass 4: Continuous Pipeline Floating Cargo Packets (TOP LAYER / 物资浮现顶层)
+  drawContinuousPipelineCargoPackets(ctx, scene, pipelines, phi, frameIndex, totalFrames, tileStartX, tileStartY, tileW, tileH);
+
+  // Right Side: Diagnostic & Pipeline Flow Analysis HUD (X = 794, Y = 88, W = 382, H = 796)
+  const hudX = 794, hudY = 88, hudW = 382, hudH = 796;
+  roundedRect(ctx, hudX, hudY, hudW, hudH, 10);
+  ctx.fillStyle = 'rgba(14, 18, 24, 0.96)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  const padX = hudX + 12;
+  const innerW = hudW - 24;
+  let curY = hudY + 12;
+
+  // Card 1: 📊 产线综合健康度 (Health Score & Power Status)
+  roundedRect(ctx, padX, curY, innerW, 142, 8);
+  ctx.fillStyle = 'rgba(22, 28, 38, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(72, 187, 120, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#68d391';
+  ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('📊 产线综合运转健康度', padX + 12, curY + 24);
+
+  // Large Score
+  ctx.fillStyle = analysis.gradeColor || '#48bb78';
+  ctx.font = '700 26px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`${analysis.score || 100}`, padX + 12, curY + 58);
+
+  ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`分 · [ ${analysis.grade || 'S'}级 ]`, padX + 68, curY + 56);
+
+  ctx.fillStyle = '#cbd5e0';
+  ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(analysis.gradeLabel || '极速畅通', padX + 160, curY + 56);
+
+  // Health Score Progress Bar
+  roundedRect(ctx, padX + 12, curY + 70, innerW - 24, 10, 3);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.fill();
+
+  const healthRatio = Math.max(0.1, (analysis.score || 100) / 100);
+  const healthFillW = Math.floor((innerW - 24) * healthRatio);
+  roundedRect(ctx, padX + 12, curY + 70, healthFillW, 10, 3);
+  ctx.fillStyle = analysis.gradeColor || '#48bb78';
+  ctx.fill();
+
+  // Power Balance
+  const pGen = scene.powerGen || (scene.stats && scene.stats.totalPowerGen) || 0;
+  const pCons = scene.powerCons || (scene.stats && scene.stats.totalPowerCons) || 0;
+  const pPct = pCons > 0 ? Math.round(Math.min(1.0, pGen / pCons) * 100) : 100;
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`⚡ 工业电网: 发电 ${pGen}W / 耗电 ${pCons}W (满足率: ${pPct}%)`, padX + 12, curY + 104);
+
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(pPct >= 100 ? '✅ 电网负载满足率 100%，全厂设施全速运转' : '⚠️ 电网存在缺口，全厂机器将等比例降速', padX + 12, curY + 124);
+
+  curY += 154;
+
+  // Card 2: 🔍 核心链路走向拓扑与全流程流向巡航 (Topology & Full Journey Route Flow)
+  roundedRect(ctx, padX, curY, innerW, 168, 8);
+  ctx.fillStyle = 'rgba(22, 28, 38, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(66, 153, 225, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#63b3ed';
+  ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🔍 核心链路走向拓扑 · 全流程流向', padX + 12, curY + 24);
+
+  if (pipelines && pipelines.length > 0) {
+    const mainRoute = pipelines[0];
+    const wps = mainRoute.waypoints;
+    const L = wps.length;
+    const activeIdx = Math.min(L - 1, Math.floor(phi * L));
+
+    // Summarize route stages
+    const stages = [];
+    let beltStart = null;
+    wps.forEach((wp, wi) => {
+      if (['conveyor', 'filter_conveyor', 'inverse_filter_conveyor'].includes(wp.machineType)) {
+        if (!beltStart) beltStart = wp.label;
+        if (wi === wps.length - 1 || !['conveyor', 'filter_conveyor', 'inverse_filter_conveyor'].includes(wps[wi + 1].machineType)) {
+          const isCurr = (activeIdx >= (beltStart === wp.label ? wi : wi - 1) && activeIdx <= wi);
+          stages.push({ text: beltStart === wp.label ? `⏩${wp.label}` : `⏩${beltStart}-${wp.label}`, isCurr });
+          beltStart = null;
+        }
+      } else {
+        const mType = wp.machineType || '';
+        const icon = mType === 'miner' ? '⛏️' : (mType === 'smelter' ? '🔥' : (mType.includes('assembler') ? '⚙️' : (mType === 'exporter' ? '🛸' : '📦')));
+        const itemObj = findIndustryItem(wp.nextItem || wp.item) || { name: wp.nextItem };
+        const shortName = itemObj.name ? itemObj.name.slice(0, 2) : '';
+        stages.push({ text: `${icon}${wp.label}${shortName ? ' ' + shortName : ''}`, isCurr: activeIdx === wi });
+      }
+    });
+
+    const routeFlowStr = stages.slice(0, 4).map(s => s.isCurr ? `[🟢${s.text}]` : `[${s.text}]`).join('➔');
+    ctx.fillStyle = '#68d391';
+    ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`🚀 全流程追踪: ${routeFlowStr}`, padX + 12, curY + 46, innerW - 24);
+
+    const topoItems = [
+      `⛏️ 采矿总成: ${analysis.totalMiners || 0} 座 (运作 ${analysis.activeMiners || 0} / 待机 ${(analysis.blockedMiners || 0) + (analysis.noVeinMiners || 0)})`,
+      `⏩ 输送网络: ${analysis.totalConveyors || 0} 格 (重载 ${analysis.carryingConveyors || 0} / 筛选 ${(analysis.filterConveyors || 0) + (analysis.inverseFilterConveyors || 0)} 处)`,
+      `🔥 加工制造: 熔炉 ${analysis.activeSmelters || 0}/${analysis.totalSmelters || 0} | 组装 ${analysis.activeAssemblers || 0}/${analysis.totalAssemblers || 0}`,
+      `🛸 仓储物流: 终端 ${analysis.totalExporters || 0} 台 | 调峰仓 ${analysis.totalWarehouses || 0} 座`
+    ];
+
+    topoItems.forEach((t, i) => {
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '11.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(t, padX + 12, curY + 70 + i * 23);
+    });
+  } else {
+    const topoItems = [
+      `⛏️ 采矿总成: ${analysis.totalMiners || 0} 座 (运作 ${analysis.activeMiners || 0} / 待机 ${(analysis.blockedMiners || 0) + (analysis.noVeinMiners || 0)})`,
+      `⏩ 输送网络: ${analysis.totalConveyors || 0} 格 (重载 ${analysis.carryingConveyors || 0} / 筛选 ${(analysis.filterConveyors || 0) + (analysis.inverseFilterConveyors || 0)} 处)`,
+      `🔀 支配路由: 路由 ${analysis.totalRouters || 0} 处 | 交叉 ${analysis.totalCrossings || 0} 处`,
+      `🔥 加工制造: 熔炉 ${analysis.activeSmelters || 0}/${analysis.totalSmelters || 0} | 组装 ${analysis.activeAssemblers || 0}/${analysis.totalAssemblers || 0}`,
+      `🛸 仓储物流: 终端 ${analysis.totalExporters || 0} 台 | 调峰仓 ${analysis.totalWarehouses || 0} 座`
+    ];
+
+    topoItems.forEach((t, i) => {
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(t, padX + 12, curY + 50 + i * 23);
+    });
+  }
+
+  curY += 180;
+
+  // Card 3: ⚠️ 供需与瓶颈实时诊断 (Diagnostics & Advice)
+  roundedRect(ctx, padX, curY, innerW, 214, 8);
+  ctx.fillStyle = 'rgba(22, 28, 38, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = analysis.targetDiagnosis ? 'rgba(99, 179, 237, 0.45)' : 'rgba(237, 137, 54, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = analysis.targetDiagnosis ? '#63b3ed' : '#ed8936';
+  ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(analysis.targetDiagnosis ? '🎯 目标溯源与供需瓶颈诊断' : '⚠️ 供需与瓶颈实时诊断', padX + 12, curY + 24);
+
+  if (analysis.targetDiagnosis) {
+    const td = analysis.targetDiagnosis;
+    const isGood = !td.isBlocked;
+    const boxColor = isGood ? 'rgba(72, 187, 120, 0.14)' : 'rgba(229, 62, 62, 0.14)';
+    const boxBorder = isGood ? 'rgba(72, 187, 120, 0.35)' : 'rgba(229, 62, 62, 0.35)';
+
+    roundedRect(ctx, padX + 10, curY + 36, innerW - 20, 62, 6);
+    ctx.fillStyle = boxColor;
+    ctx.fill();
+    ctx.strokeStyle = boxBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = isGood ? '#68d391' : '#fc8181';
+    ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`🎯【${analysis.targetName || scene.targetProduct}】 状态: [ ${td.status} ]`, padX + 18, curY + 54);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '11.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`📍 瓶颈卡点: ${td.bottleneck || '无'}`, padX + 18, curY + 72);
+
+    ctx.fillStyle = isGood ? '#9ae6b4' : '#feb2b2';
+    ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    const cleanAdv = td.advice.length > 32 ? td.advice.slice(0, 31) + '…' : td.advice;
+    ctx.fillText(cleanAdv, padX + 18, curY + 89);
+
+    const otherAdv = (analysis.advice || []).filter(a => a !== td.advice).slice(0, 2);
+    otherAdv.forEach((adv, i) => {
+      const advIsGood = adv.startsWith('✅');
+      const advIsWarn = adv.includes('⚠️') || adv.includes('发现') || adv.includes('无接收') || adv.includes('无法开采');
+      ctx.fillStyle = advIsGood ? '#68d391' : (advIsWarn ? '#f6ad55' : '#cbd5e0');
+      ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      const cAdv = adv.length > 33 ? adv.slice(0, 32) + '…' : adv;
+      ctx.fillText(cAdv, padX + 12, curY + 118 + i * 20);
+    });
+  } else {
+    const adviceList = (analysis.advice && analysis.advice.length > 0) ? analysis.advice.slice(0, 4) : ['💡 产线当前处于建设初期，放置更多采矿机与传送带开启自动化！'];
+    adviceList.forEach((adv, i) => {
+      const isGood = adv.startsWith('✅');
+      const isWarn = adv.includes('⚠️') || adv.includes('发现') || adv.includes('无接收') || adv.includes('无法开采');
+      ctx.fillStyle = isGood ? '#68d391' : (isWarn ? '#f6ad55' : '#e2e8f0');
+      ctx.font = '11.5px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      const cleanAdv = adv.length > 32 ? adv.slice(0, 31) + '…' : adv;
+      ctx.fillText(cleanAdv, padX + 12, curY + 52 + i * 26);
+    });
+  }
+
+  // Diagnostic Note
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.fillRect(padX + 12, curY + 162, innerW - 24, 1);
+  ctx.fillStyle = '#a0aec0';
+  ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('💡 诊断提示：传送带箭头需连续顺接，避免对冲逆撞与断头盲区', padX + 12, curY + 182);
+  ctx.fillText('🔀 筛选传送带支持前/侧分流，反向筛选器排除杂质保障纯度', padX + 12, curY + 202);
+
+  curY += 226;
+
+  // Card 4: 📦 产物生产与吞吐率 (Products Throughput)
+  roundedRect(ctx, padX, curY, innerW, 134, 8);
+  ctx.fillStyle = 'rgba(22, 28, 38, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(183, 148, 244, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#b794f4';
+  ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('⚙️ 设备产出 · 原料消耗 · 终端直运', padX + 12, curY + 24);
+
+  const topProd = Object.entries((scene.stats && scene.stats.totalProduced) || {}).sort((a, b) => b[1] - a[1]).slice(0, 2);
+  const topCons = Object.entries((scene.stats && scene.stats.totalConsumed) || {}).sort((a, b) => b[1] - a[1]).slice(0, 2);
+
+  ctx.fillStyle = '#68d391';
+  ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🟢 产出Top:', padX + 12, curY + 46);
+  if (topProd.length > 0) {
+    topProd.forEach((p, i) => {
+      const it = findIndustryItem(p[0]) || { name: p[0], icon: '📦' };
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.icon} ${it.name}×${p[1]}`, padX + 12, curY + 66 + i * 18);
+    });
+  } else {
+    ctx.fillStyle = '#718096'; ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('暂无产出记录', padX + 12, curY + 66);
+  }
+
+  ctx.fillStyle = '#fc8181';
+  ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🔴 消耗Top:', padX + 180, curY + 46);
+  if (topCons.length > 0) {
+    topCons.forEach((c, i) => {
+      const it = findIndustryItem(c[0]) || { name: c[0], icon: '🔥' };
+      ctx.fillStyle = '#e2e8f0'; ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`${it.icon} ${it.name}×${c[1]}`, padX + 180, curY + 66 + i * 18);
+    });
+  } else {
+    ctx.fillStyle = '#718096'; ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('暂无原料消耗', padX + 180, curY + 66);
+  }
+
+  const expCnt = (scene.stats && scene.stats.totalExportedItems) || 0;
+  ctx.fillStyle = '#f3c969';
+  ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(`🛸 终端直运庄园主仓库累计: ${expCnt} 件物料`, padX + 12, curY + 118);
+
+  curY += 144;
+
+  // Card 5: 🕹️ 控制指令指引 (Quick Guide)
+  const remH = Math.max(50, hudH - (curY - hudY) - 10);
+  roundedRect(ctx, padX, curY, innerW, remH, 8);
+  ctx.fillStyle = 'rgba(22, 28, 38, 0.9)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(229, 126, 37, 0.3)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#ed8936';
+  ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('🕹️ 控制指令指引', padX + 12, curY + 18);
+
+  ctx.fillStyle = '#cbd5e0';
+  ctx.font = '11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText('· 拆除: .工业 拆除 A1 B2 (多格点选) | .工业 框选拆除 A1 C3', padX + 12, curY + 36);
+  ctx.fillText('· 传送: .工业 铺设 传送带 A1 A5 R | 筛选 A3 铁矿 侧', padX + 12, curY + 52);
+}
+
+function renderIndustryPreviewGif(scene) {
+  const width = 1200;
+  const height = 900;
+  const encoder = new GifEncoder(width, height);
+  encoder.setRepeat(0);
+
+  const canvas = createCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  const totalFrames = 16;
+  const frameDelayCs = 12; // 120ms per frame -> 1.92s full journey loop
+
+  for (let i = 0; i < totalFrames; i++) {
+    drawIndustryPreviewFrame(ctx, scene, i, totalFrames);
+    encoder.addFrame(ctx, frameDelayCs);
+  }
+
+  return encoder.finish();
+}
+
+async function renderView(rawView) {
+  if (rawView?.kind==='cricket'&&rawView.cricketPanel) {
+    return require('./cricket_panel').renderCricketPanel(rawView.cricketPanel,{createCanvas,cachedImage});
+  }
+  const view = normalizeView(rawView);
+  if (view.industryPreviewScene || view.kind === 'industryPreview') {
+    const scene = view.industryPreviewScene || view;
+    if (scene.static) {
+      const canvas = createCanvas(1200, 900);
+      const ctx = canvas.getContext('2d');
+      drawIndustryPreviewFrame(ctx, scene, 0, 8);
+      return canvas.toBuffer('image/png');
+    }
+    const gifBuffer = renderIndustryPreviewGif(scene);
+    return { buffer: gifBuffer, mime: 'image/gif' };
+  }
+  const isIndustry = view.kind === 'industry' || view.kind === 'industryMarket' || view.kind === 'industryWarehouse' || view.kind === 'industryTutorial' || view.kind === 'industryRecipes' || view.kind === 'industryMachines' || view.kind === 'milestones' || view.milestonesScene || !!view.industryScene || !!view.industryMarketScene || !!view.industryWarehouseScene || !!view.industryTutorialScene || !!view.industryRecipesScene || !!view.industryMachinesScene;
+  const baseWidth = isIndustry ? 1600 : 1200;
+  const baseHeight = isIndustry ? 1200 : 900;
   const renderScale = view.alchemyTable ? 2 : 1;
   const width = baseWidth * renderScale;
   const height = baseHeight * renderScale;
@@ -4546,6 +11480,106 @@ async function renderView(rawView) {
     drawWorkScene(ctx, view);
     return canvas.toBuffer('image/png');
   }
+  if (view.cthulhudleScene) {
+    drawCthulhudleScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.storeScene) {
+    drawStoreScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.seedStoreScene) {
+    drawSeedStoreScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.cubStoreScene) {
+    drawCubStoreScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.buildingStoreScene) {
+    drawBuildingStoreScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.estateHubScene) {
+    drawEstateHubScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.farmScene) {
+    drawFarmScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.ranchScene) {
+    drawRanchScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.estateScene) {
+    drawEstateScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.estateCollectScene || view.kind === 'estateCollect') {
+    drawEstateCollectScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.marketScene) {
+    drawMarketScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.rentalScene) {
+    drawRentalScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.securityScene) {
+    drawSecurityScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.stealRadarScene) {
+    drawStealRadarScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.marketReceiptScene) {
+    drawMarketReceiptScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.warehouseScene) {
+    drawWarehouseScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.helpScene) {
+    drawHelpScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.industryScene || view.kind === 'industry') {
+    drawIndustryScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.industryMarketScene || view.kind === 'industryMarket') {
+    drawIndustryMarketScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.industryTutorialScene || view.kind === 'industryTutorial') {
+    drawIndustryTutorialScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.industryRecipesScene || view.kind === 'industryRecipes') {
+    drawIndustryRecipesScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.industryMachinesScene || view.kind === 'industryMachines') {
+    drawIndustryMachinesScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.industryWarehouseScene || view.kind === 'industryWarehouse') {
+    drawIndustryWarehouseScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.milestonesScene || view.kind === 'milestones') {
+    drawMilestonesScene(ctx, view);
+    return canvas.toBuffer('image/png');
+  }
+  if (view.exchangeScene || view.kind === 'exchange' || view.kind === '证券' || view.kind === '交易' || view.kind === '外汇' || view.kind === '股市') {
+    drawExchangeScene(ctx, view, accent);
+    return canvas.toBuffer('image/png');
+  }
   if (view.kind === 'landlord' && view.tutorial) {
     drawSceneHeader(ctx, view, '#e4b85c');
     roundedRect(ctx, 58, 120, 1084, 700, 10); ctx.fillStyle = 'rgba(15,20,18,0.86)'; ctx.fill();
@@ -4623,6 +11657,7 @@ async function renderView(rawView) {
 }
 
 function sendJson(res, status, body) {
+  res.estateEventPayload=body;
   const data = Buffer.from(JSON.stringify(body));
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -4640,19 +11675,21 @@ function sendImage(res, buffer, mime = 'image/png') {
   res.writeHead(200, {
     'Content-Type': mime,
     'Content-Length': buffer.length,
-    'Cache-Control': 'private, max-age=300',
+    'Cache-Control': res.getHeader('Cache-Control') || 'private, max-age=300',
     'Access-Control-Allow-Origin': '*'
   });
   res.end(buffer);
 }
 
 function readJson(req) {
+  if(req.webGameBody)return Promise.resolve(req.webGameBody);
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    const MAX_SIZE = 50 * 1024 * 1024; // 50MB 保证大厂区(30x30)、全息预览帧数据及Web控制台档案同步畅通无阻
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > 512 * 1024) {
+      if (size > MAX_SIZE) {
         reject(new Error('request too large'));
         req.destroy();
         return;
@@ -4660,29 +11697,1785 @@ function readJson(req) {
       chunks.push(chunk);
     });
     req.on('end', () => {
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); }
+      try {const body=JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');if(req.url.startsWith('/api/room/'))req.realtimeRoomId=body.roomId;resolve(body);}
       catch (error) { reject(new Error('invalid json')); }
     });
     req.on('error', reject);
   });
 }
 
-const server = http.createServer(async (req, res) => {
+// ==================== Estate Web Console Store & Backend ====================
+const ESTATE_DATA_DIR = process.env.AFF_ESTATE_DATA_DIR ? path.resolve(process.env.AFF_ESTATE_DATA_DIR) : path.join(__dirname, 'data');
+const ESTATE_PROFILES_FILE = path.join(ESTATE_DATA_DIR, 'estate_profiles.json');
+const ESTATE_SESSIONS_FILE = path.join(ESTATE_DATA_DIR, 'estate_sessions.json');
+const ESTATE_CONSOLE_HTML_FILE = path.join(__dirname, 'estate_console.html');
+
+const estateTickets = new Map(); // key: playerName.toLowerCase() -> { playerId, playerName, code, expiresAt, profile }
+const estateSessions = new Map(); // key: token -> { playerId, playerName, expiresAt }
+const estateProfiles = new Map(); // key: playerId -> profile
+const estateSource = require('./estate_source_engine');
+const estateLoadedRules = Object.freeze({packageVersion:require('./package.json').version,sourceHash:estateSource.sourceHash,warehouseBatchPolicy:estateSource.warehouseBatchPolicy});
+
+let configuredBotName = '骰娘 🎲';
+let globalSealConfig = {
+  duelWinAff: 5,
+  duelLossAff: -10,
+  duelSecondAff: 2,
+  dmdGrandSlamAff:60, bountyEscapeCoins:300,
+  botName: '骰娘 🎲'
+};
+
+function getBotName() {
+  return configuredBotName;
+}
+
+function getAffectionConfig() {
+  const number=(key,fallback)=>Number.isFinite(Number(globalSealConfig[key]))?Number(globalSealConfig[key]):fallback;
+  const win=Math.max(0,number('duelWinAff',5));
+  const loss=-Math.max(win+1,Math.abs(number('duelLossAff',-10)));
+  const second=Math.max(0,Math.min(win-1,number('duelSecondAff',2)));
+  return {win,loss,second,grandSlam:Math.max(0,number('dmdGrandSlamAff',60)),bountyReward:Math.max(0,number('bountyEscapeCoins',300))};
+}
+
+function savePluginConfig() {
+  try {
+    if (!fs.existsSync(ESTATE_DATA_DIR)) fs.mkdirSync(ESTATE_DATA_DIR, { recursive: true });
+    const cfgPath = path.join(ESTATE_DATA_DIR, 'plugin_config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      botName: configuredBotName,
+      duelWinAff: globalSealConfig.duelWinAff,
+      duelLossAff: globalSealConfig.duelLossAff,
+      duelSecondAff: globalSealConfig.duelSecondAff,
+      dmdGrandSlamAff:globalSealConfig.dmdGrandSlamAff,bountyEscapeCoins:globalSealConfig.bountyEscapeCoins,
+      estatePluginSecret:globalSealConfig.estatePluginSecret
+    }, null, 2), 'utf8');
+  } catch (_) {}
+}
+
+function setBotName(name) {
+  if (name && typeof name === 'string' && name.trim()) {
+    let clean = name.trim();
+    if (!clean.includes('🎲')) clean += ' 🎲';
+    configuredBotName = clean;
+    globalSealConfig.botName = clean;
+    savePluginConfig();
+  }
+}
+
+function setSealConfig(newCfg) {
+  if (!newCfg || typeof newCfg !== 'object') return;
+  if (!globalSealConfig.estatePluginSecret && typeof newCfg.estatePluginSecret === 'string' && newCfg.estatePluginSecret.length >= 24) globalSealConfig.estatePluginSecret = newCfg.estatePluginSecret;
+  if (newCfg.botName) setBotName(newCfg.botName);
+  if (newCfg.duelWinAff != null) globalSealConfig.duelWinAff = Number(newCfg.duelWinAff);
+  if (newCfg.duelLossAff != null) globalSealConfig.duelLossAff = Number(newCfg.duelLossAff);
+  if (newCfg.duelSecondAff != null) globalSealConfig.duelSecondAff = Number(newCfg.duelSecondAff);
+  if (newCfg.dmdGrandSlamAff != null) globalSealConfig.dmdGrandSlamAff = Number(newCfg.dmdGrandSlamAff);
+  if (newCfg.bountyEscapeCoins != null) globalSealConfig.bountyEscapeCoins = Number(newCfg.bountyEscapeCoins);
+  savePluginConfig();
+}
+
+try {
+  const cfgPath = path.join(ESTATE_DATA_DIR, 'plugin_config.json');
+  if (fs.existsSync(cfgPath)) {
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    if (raw) {
+      if (raw.estatePluginSecret) globalSealConfig.estatePluginSecret = raw.estatePluginSecret;
+      if (raw.botName) {
+        configuredBotName = raw.botName;
+        globalSealConfig.botName = raw.botName;
+      }
+      if (raw.duelWinAff != null) globalSealConfig.duelWinAff = Number(raw.duelWinAff);
+      if (raw.duelLossAff != null) globalSealConfig.duelLossAff = Number(raw.duelLossAff);
+      if (raw.duelSecondAff != null) globalSealConfig.duelSecondAff = Number(raw.duelSecondAff);
+      if (raw.dmdGrandSlamAff != null) globalSealConfig.dmdGrandSlamAff = Number(raw.dmdGrandSlamAff);
+      if (raw.bountyEscapeCoins != null) globalSealConfig.bountyEscapeCoins = Number(raw.bountyEscapeCoins);
+    }
+  }
+} catch (_) {}
+
+// ==================== Web Room Manager & Multi-Game Concurrency ====================
+const webRooms = new Map(); // key: roomId -> RoomState
+
+function getIndustryVeinAt(playerIdOrProfile,x,y) { return estateSource.veinAt(playerIdOrProfile,x,y); }
+
+function syncFutWithDisk(profile) {
+  try {
+    const achievementsDir = path.resolve(__dirname, '../../achievements');
+    if (!fs.existsSync(achievementsDir)) return;
+    const safeUserKey = String(profile.id || '').replace(/[:\\/*?"<>|\x00-\x1f]/g, '_').trim();
+    const userCardsDir = path.join(achievementsDir, 'cards', safeUserKey);
+    const userSquadPath = path.join(achievementsDir, 'squads', `${safeUserKey}.json`);
+
+    if (!profile.fut) profile.fut = { clubName: '海豹竞技联队', formation: '4-3-3', players: [] };
+
+    if (fs.existsSync(userCardsDir)) {
+      const files = fs.readdirSync(userCardsDir);
+      const diskPlayers = [];
+      for (const fn of files) {
+        if (fn.endsWith('.json')) {
+          try {
+            const raw = JSON.parse(fs.readFileSync(path.join(userCardsDir, fn), 'utf8'));
+            if (raw && (raw.card_id || raw.name)) {
+              diskPlayers.push({
+                id: raw.card_id || fn.replace('.json', ''),
+                name: raw.name || '球员',
+                pos: raw.position || raw.pos || 'ST',
+                ovr: raw.ovr || 80,
+                pac: (raw.stats && raw.stats.pac) || 75,
+                sho: (raw.stats && raw.stats.sho) || 75,
+                pas: (raw.stats && raw.stats.pas) || 75,
+                dri: (raw.stats && raw.stats.dri) || 75,
+                def: (raw.stats && raw.stats.def) || 75,
+                phy: (raw.stats && raw.stats.phy) || 75,
+                rarity: raw.tier || 'gold'
+              });
+            }
+          } catch (_) {}
+        }
+      }
+      if (diskPlayers.length > 0) {
+        profile.fut.players = diskPlayers;
+      }
+    }
+
+    if (fs.existsSync(userSquadPath)) {
+      try {
+        const sq = JSON.parse(fs.readFileSync(userSquadPath, 'utf8'));
+        const activeSlot = (sq.slots && sq.slots.default) || sq;
+        if (activeSlot && activeSlot.formation) {
+          profile.fut.formation = activeSlot.formation;
+        }
+      } catch (_) {}
+    }
+
+    if (!profile.fut.players || profile.fut.players.length === 0) {
+      profile.fut.players = [
+        { id: 'c_hld', name: '埃尔林·哈兰德', pos: 'ST', ovr: 89, pac: 89, sho: 93, pas: 68, dri: 80, def: 45, phy: 88, rarity: 'gold' },
+        { id: 'c_kdb', name: '凯文·德布劳内', pos: 'CM', ovr: 88, pac: 72, sho: 86, pas: 94, dri: 87, def: 65, phy: 78, rarity: 'gold' },
+        { id: 'c_vjr', name: '维尼修斯·儒尼奥尔', pos: 'LW', ovr: 88, pac: 95, sho: 82, pas: 80, dri: 90, def: 35, phy: 68, rarity: 'gold' },
+        { id: 'c_sak', name: '布卡约·萨卡', pos: 'RW', ovr: 86, pac: 86, sho: 83, pas: 82, dri: 87, def: 55, phy: 70, rarity: 'gold' },
+        { id: 'c_rod', name: '罗德里·埃尔南德斯', pos: 'CDM', ovr: 89, pac: 66, sho: 79, pas: 86, dri: 84, def: 87, phy: 85, rarity: 'gold' },
+        { id: 'c_bel', name: '祖德·贝林厄姆', pos: 'CM', ovr: 88, pac: 80, sho: 85, pas: 83, dri: 88, def: 78, phy: 82, rarity: 'gold' },
+        { id: 'c_dav', name: '阿方索·戴维斯', pos: 'LB', ovr: 85, pac: 95, sho: 68, pas: 77, dri: 84, def: 76, phy: 76, rarity: 'gold' },
+        { id: 'c_vvd', name: '维吉尔·范戴克', pos: 'CB', ovr: 88, pac: 78, sho: 60, pas: 71, dri: 72, def: 89, phy: 86, rarity: 'gold' },
+        { id: 'c_dia', name: '鲁本·迪亚斯', pos: 'CB', ovr: 88, pac: 64, sho: 39, pas: 70, dri: 68, def: 89, phy: 87, rarity: 'gold' },
+        { id: 'c_wlk', name: '凯尔·沃克', pos: 'RB', ovr: 84, pac: 90, sho: 63, pas: 76, dri: 78, def: 80, phy: 82, rarity: 'gold' },
+        { id: 'c_ali', name: '阿利松·贝克尔', pos: 'GK', ovr: 87, pac: 85, sho: 86, pas: 85, dri: 89, def: 54, phy: 88, rarity: 'gold' }
+      ];
+    }
+
+    const ovrSum = profile.fut.players.slice(0, 11).reduce((acc, cur) => acc + cur.ovr, 0);
+    profile.fut.ovr = Math.round(ovrSum / Math.min(11, profile.fut.players.length));
+  } catch (e) {
+    console.warn('[FUT Sync] failed:', e);
+  }
+}
+
+function ensureProfileDefaults(profile) {
+  if (!profile) return;
+  const previousExchange=profile.exchange;
+  // Only original-plugin plots and warehouse lots are playable assets. Preserve
+  // old preview arrays separately without converting them into free property.
+  estateSource.normalize(profile);
+
+  // Keep old demo holdings as a backup; they are not source-plugin assets.
+  const demoSymbols=['SD_IND','EST_AGRI'];
+  if(demoSymbols.some(code=>previousExchange?.stocks?.[code])||previousExchange?.forex||previousExchange?.forexPositions){
+    if(!profile.estateWebLegacyExchange)profile.estateWebLegacyExchange=JSON.parse(JSON.stringify(previousExchange));
+    for(const code of demoSymbols)delete profile.exchange.stocks[code];
+    delete profile.exchange.forex;delete profile.exchange.forexPositions;
+  }
+
+  if (!profile.stats) profile.stats = {};
+  if (!profile.stats.demon) profile.stats.demon = { plays:0,wins:0,losses:0 };
+  if (!profile.stats.fishingCard) profile.stats.fishingCard = { plays:0,wins:0,losses:0 };
+  if (!profile.stats.auction) profile.stats.auction = { plays:0,wins:0,losses:0 };
+  if (!profile.stats.dmd) profile.stats.dmd = { plays:0,wins:0,losses:0 };
+  if (!profile.stats.love) profile.stats.love = { plays: 0, wins: 0, losses: 0, loveRoundsWon: 0, loveWinsAll: 0, loveBestChips: 20 };
+  if (!profile.stats.alchemy) profile.stats.alchemy = { plays: 0, wins: 0, losses: 0, alchemyRounds: 0, alchemyBestScore: 0 };
+  if (!profile.stats.tomb) profile.stats.tomb = { plays: 0, wins: 0, losses: 0, tombSurvivals: 0, tombBestEscape: 0 };
+  if (!profile.stats.bounty) profile.stats.bounty = { plays: 0, wins: 0, losses: 0, bountyEscapes: 0, bountyBounties: 0 };
+
+  if (!profile.demon) profile.demon = { rating:1000,wins:0,losses:0,kills:0,damage:0,modeStats:{} };
+  if (!profile.bounty) profile.bounty = { plays: 0, wins: 0, losses: 0, escapes: 0, bounties: 0, kills: 0, bossKills: 0, clues: 0, rounds: 0 };
+
+  if (!profile.dex) profile.dex = {};
+  if (!profile.dex.fish) {
+    profile.dex.fish = [
+      { name: '深渊电鳗', ground: '大海', size: 7.8, count: 3, rarity: 'legendary' },
+      { name: '锦鲤', ground: '湖泊', size: 3.2, count: 12, rarity: 'rare' },
+      { name: '溪哥', ground: '溪流', size: 0.45, count: 28, rarity: 'common' }
+    ];
+  }
+  if (!profile.dex.curios) {
+    profile.dex.curios = [
+      { name: '古代星图原稿', rarity: 'legendary', value: 3400000, appraisal: '近乎全新' },
+      { name: '失落文明罗盘', rarity: 'epic', value: 1200000, appraisal: '完好' },
+      { name: '维多利亚机械怀表', rarity: 'rare', value: 450000, appraisal: '微瑕' }
+    ];
+  }
+  if (!profile.dex.weapons) {
+    profile.dex.weapons = [
+      { name: '卡宾猎枪 (穿甲弹)', slot: 'main', perk: '鹰眼瞄准' },
+      { name: '双持重型左轮', slot: 'sub', perk: '隐秘行动' }
+    ];
+  }
+
+  syncFutWithDisk(profile);
+}
+
+function populateVeinsForProfile(profile) {
+  if (!profile) return;
+  if (!profile.estate) profile.estate = {};
+  if (!profile.estate.industry) profile.estate.industry = { unlockedMap: {}, machines: {}, veinOverrides: {} };
+  const ind = profile.estate.industry;
+  if (!ind.unlockedMap || Object.keys(ind.unlockedMap).length === 0) {
+    ind.unlockedMap = {};
+    for (let y = 1; y <= 10; y++) {
+      for (let x = 1; x <= 10; x++) {
+        ind.unlockedMap[`${x},${y}`] = true;
+      }
+    }
+  }
+  ind.veins = {};
+  for (let y = 1; y <= 30; y++) {
+    for (let x = 1; x <= 30; x++) {
+      const v = getIndustryVeinAt(profile, x, y);
+      ind.veins[`${x},${y}`] = v;
+    }
+  }
+  ensureProfileDefaults(profile);
+}
+
+const webGameSaveScope=new (require('node:async_hooks').AsyncLocalStorage)();
+function saveEstateDataToDisk() {
+  if(webGameSaveScope.getStore())return;
+  try {
+    if (!fs.existsSync(ESTATE_DATA_DIR)) fs.mkdirSync(ESTATE_DATA_DIR, { recursive: true });
+    const obj = {};
+    for (const [k, v] of estateProfiles) obj[k] = v;
+    fs.writeFileSync(ESTATE_PROFILES_FILE+'.tmp', JSON.stringify(obj, null, 2), 'utf8');
+    fs.renameSync(ESTATE_PROFILES_FILE+'.tmp',ESTATE_PROFILES_FILE);
+  } catch (error) { console.error('[Estate profile save]',error.message);throw error; }
+}
+
+function saveEstateSessionsToDisk() {
+  try {
+    if (!fs.existsSync(ESTATE_DATA_DIR)) fs.mkdirSync(ESTATE_DATA_DIR, { recursive: true });
+    const obj = {};
+    const now = Date.now();
+    for (const [k, v] of estateSessions) {
+      if (v && v.expiresAt > now) obj[k] = v;
+    }
+    fs.writeFileSync(ESTATE_SESSIONS_FILE, JSON.stringify(obj, null, 2), 'utf8');
+  } catch (_) {}
+}
+
+function loadEstateDataFromDisk() {
+  try {
+    if (fs.existsSync(ESTATE_PROFILES_FILE)) {
+      const data = JSON.parse(fs.readFileSync(ESTATE_PROFILES_FILE, 'utf8'));
+      for (const [k, v] of Object.entries(data)) {
+        populateVeinsForProfile(v);
+        estateProfiles.set(k, v);
+      }
+    }
+    if (fs.existsSync(ESTATE_SESSIONS_FILE)) {
+      const sessData = JSON.parse(fs.readFileSync(ESTATE_SESSIONS_FILE, 'utf8'));
+      const now = Date.now();
+      for (const [k, v] of Object.entries(sessData)) {
+        if (v && v.expiresAt > now) estateSessions.set(k, v);
+      }
+    }
+  } catch (_) {}
+}
+loadEstateDataFromDisk();
+const estateEngine = estateSource.createEstateEngine({profiles:estateProfiles,save:saveEstateDataToDisk,dataDir:ESTATE_DATA_DIR});
+const webGameStore=require('./web_game_store').createWebGameStore(webRooms);
+function cricketCanonicalActor(id) {
+  const visited=new Set();
+  while(!visited.has(id)) {
+    visited.add(id);
+    const identity=estateEngine.identityStatus(id);
+    if(!identity?.targetId||identity.targetId===id) return id;
+    id=identity.targetId;
+  }
+  throw Error('账户身份迁移记录循环');
+}
+function cricketCanonicalGroup(gid) {
+  const map=estateEngine.shared().groupIdentities||{};
+  const visited=new Set();
+  while(gid&&!visited.has(gid)) {
+    visited.add(gid);
+    const next=map[gid]?.targetId;
+    if(!next||next===gid) return gid;
+    gid=next;
+  }
+  return gid;
+}
+const cricket=require('./cricket_match').createCricketMatches({profiles:estateProfiles,canonical:cricketCanonicalActor,canonicalGroup:cricketCanonicalGroup});
+const cricketHttp=require('./cricket_http').createCricketHttp({
+  cricket,estateEngine,readJson,sendJson,
+  secret:()=>globalSealConfig.estatePluginSecret,
+  getSession:(req,body)=>getSessionFromRequest(req,body),
+  getProfile:id=>estateProfiles.get(id)
+});
+let recoverCricketStats=false;
+let recoverCricketCombatStats=false;
+estateEngine.registerWebStore({
+  ...webGameStore,
+  cricketStatsFor:cricket.statsFor,
+  capture:()=>({...webGameStore.capture(),cricket:cricket.capture(),cricketGroupAccess:cricket.captureGroupAccess(),
+    cricketStats:cricket.captureStats(),cricketCombatStats:cricket.captureCombatStats()}),
+  restore(snapshot){
+    webGameStore.restore(snapshot);
+    cricket.restore(snapshot?.cricket);
+    cricket.restoreGroupAccess(snapshot?.cricketGroupAccess);
+    recoverCricketStats=cricket.restoreStats(snapshot?.cricketStats);
+    recoverCricketCombatStats=cricket.restoreCombatStats(snapshot?.cricketCombatStats);
+  }
+},()=>{
+  const before=JSON.stringify([...estateProfiles]);
+  webGamesRouter.recoverAuctionEscrow(estateProfiles,()=>{},new Set(webRooms.keys()));
+  return recoverCricketStats||recoverCricketCombatStats||before!==JSON.stringify([...estateProfiles]);
+});
+const webGameEconomy=require('./web_game_economy');
+const webGameSettlementRuntime=require('./source_rules_runtime').createRulesRuntime();
+const estateFinanceTimer=setInterval(()=>estateEngine.tickFinance().catch(error=>console.error('[Estate finance tick]',error.message)),30000);
+estateFinanceTimer.unref();
+
+function executeEstateAction(playerId, action, payload = {}, requestId) {
+  let profile = estateProfiles.get(playerId);
+  if (!profile) throw new Error('未找到当前玩家的庄园档案');
+  const sourceCommand = estateEngine.legacy(action,payload,profile);
+  if (sourceCommand) {const [domain,args,options]=sourceCommand;return estateEngine.run(playerId,domain,args,{...options,requestId});}
+  if (!profile.estate) profile.estate = {};
+  if (!profile.estate.industry) profile.estate.industry = { unlockedMap: {}, machines: {}, veinOverrides: {} };
+  const ind = profile.estate.industry;
+  if (!ind.unlockedMap) ind.unlockedMap = {};
+  if (!ind.machines) ind.machines = {};
+  if (!ind.veinOverrides) ind.veinOverrides = {};
+  if (!profile.estate.recentLogs) profile.estate.recentLogs = [];
+
+  if (action === 'collectRent') {
+    const rent = profile.estate.pendingRent || 0;
+    if (rent <= 0) return { message: '当前没有待收租金' };
+    profile.estate.pendingRent = 0;
+    profile.coins = (profile.coins || 0) + rent;
+    profile.estate.recentLogs.unshift(`[Web控制台] 收取商业楼市租金 ${rent} 游戏币`);
+    bumpProfile(profile);
+    return { message: `收租成功！获得 ${rent} 游戏币` };
+  }
+
+  if (action === 'harvestAllFarm') {
+    const farms = profile.estate.farms || [];
+    let totalHarvested = 0;
+    if (!profile.estate.warehouse) profile.estate.warehouse = {};
+    farms.forEach(f => {
+      const cName = f.cropName || f.crop || '小麦';
+      const y = f.yield || 20;
+      profile.estate.warehouse[cName] = (profile.estate.warehouse[cName] || 0) + y;
+      totalHarvested += y;
+      f.ripe = false;
+    });
+    profile.estate.recentLogs.unshift(`[Web控制台] 一键收获农田，入库 ${totalHarvested} 件农产`);
+    bumpProfile(profile);
+    return { message: `收获完毕！共入库 ${totalHarvested} 件农产到大仓库` };
+  }
+
+  if (action === 'harvestFarmSlot') {
+    const slot = parseInt(payload.slot, 10);
+    const farms = profile.estate.farms || [];
+    if (!farms[slot]) throw new Error('农田槽位不存在');
+    if (!profile.estate.warehouse) profile.estate.warehouse = {};
+    const f = farms[slot];
+    const cName = f.cropName || f.crop || '小麦';
+    const y = f.yield || 20;
+    profile.estate.warehouse[cName] = (profile.estate.warehouse[cName] || 0) + y;
+    f.ripe = false;
+    profile.estate.recentLogs.unshift(`[Web控制台] 收获了农田 #${slot + 1}，入库 ${y} 件【${cName}】`);
+    bumpProfile(profile);
+    return { message: `收获成功！获得 ${y} 件【${cName}】` };
+  }
+
+  if (action === 'marketBuy') {
+    const qty = Math.max(1, parseInt(payload.qty || 1, 10));
+    const itemPrices = { iron_ore: 3, copper_ore: 3, coal: 4, iron_plate: 9, copper_plate: 9, steel_ingot: 28, iron_gear: 28, green_circuit: 58, red_circuit: 231, dyson_sphere_component: 60365 };
+    const basePrice = itemPrices[payload.item] || 10;
+    const buyPrice = basePrice * 2;
+    const totalCost = buyPrice * qty;
+    if ((profile.coins || 0) < totalCost) throw new Error(`采购需要 ${totalCost} 游戏币，余额不足`);
+    profile.coins -= totalCost;
+    if (!profile.estate.warehouse) profile.estate.warehouse = {};
+    const name = payload.name || payload.item;
+    profile.estate.warehouse[name] = (profile.estate.warehouse[name] || 0) + qty;
+    profile.estate.recentLogs.unshift(`[Web控制台] 从大宗市场采购了 ${qty} 件【${name}】（反投机单价: ${buyPrice}币），支出 ${totalCost} 币`);
+    bumpProfile(profile);
+    return { message: `采购成功！支出 ${totalCost} 币，${qty} 件【${name}】已入库` };
+  }
+
+  if (action === 'marketSell') {
+    const qty = Math.max(1, parseInt(payload.qty || 1, 10));
+    const name = payload.name || payload.item;
+    const wh = profile.estate.warehouse || {};
+    const stock = wh[name] || wh[payload.item] || 0;
+    if (stock < qty) throw new Error(`库存不足！当前仅有 ${stock} 件【${name}】`);
+    const itemPrices = { iron_ore: 3, copper_ore: 3, coal: 4, iron_plate: 9, copper_plate: 9, steel_ingot: 28, iron_gear: 28, green_circuit: 58, red_circuit: 231, dyson_sphere_component: 60365 };
+    const unitPrice = itemPrices[payload.item] || 10;
+    const revenue = unitPrice * qty;
+    if (wh[name]) wh[name] -= qty;
+    else if (wh[payload.item]) wh[payload.item] -= qty;
+    profile.coins = (profile.coins || 0) + revenue;
+    profile.estate.recentLogs.unshift(`[Web控制台] 卖出 ${qty} 件【${name}】，获得 ${revenue} 游戏币`);
+    bumpProfile(profile);
+    return { message: `卖出成功！获得 ${revenue} 游戏币` };
+  }
+
+  // --- 🌾 农牧庄园互动动作 ---
+  if (action === 'cultivateFarm') {
+    if (!profile.estate.farms) profile.estate.farms = [];
+    const maxPlots = 8;
+    if (profile.estate.farms.length >= maxPlots) throw new Error(`农田已达上限 ${maxPlots} 块`);
+    const cost = 2000;
+    if ((profile.coins || 0) < cost) throw new Error(`开垦新农田需要 ${cost} 游戏币，余额不足`);
+    profile.coins -= cost;
+    profile.estate.farms.push({
+      id: profile.estate.farms.length + 1,
+      crop: '',
+      cropName: '',
+      plantedAt: 0,
+      matureAt: 0,
+      fertility: 100,
+      yield: 0,
+      ripe: false
+    });
+    profile.estate.recentLogs.unshift(`[Web控制台] 开垦了第 ${profile.estate.farms.length} 块沃土良田，支出 ${cost} 币`);
+    bumpProfile(profile);
+    return { message: `开垦成功！当前拥有 ${profile.estate.farms.length} 块农田` };
+  }
+
+  if (action === 'plantCrop') {
+    const slot = parseInt(payload.slot, 10);
+    if (!profile.estate.farms || !profile.estate.farms[slot]) throw new Error('农田地块不存在');
+    const f = profile.estate.farms[slot];
+    if (f.crop && !f.ripe) throw new Error('该地块正在培育作物中');
+    const cropCatalog = {
+      wheat: { name: '小麦', cost: 100, growMinutes: 3, yield: 25 },
+      corn: { name: '金玉甜玉米', cost: 300, growMinutes: 8, yield: 50 },
+      truffle: { name: '黑松露菌种', cost: 1500, growMinutes: 20, yield: 18 },
+      pasture: { name: '高产黑麦草', cost: 200, growMinutes: 5, yield: 60 }
+    };
+    const cropType = payload.crop || 'wheat';
+    const spec = cropCatalog[cropType] || cropCatalog.wheat;
+    if ((profile.coins || 0) < spec.cost) throw new Error(`播种【${spec.name}】需 ${spec.cost} 游戏币，余额不足`);
+    profile.coins -= spec.cost;
+    f.crop = cropType;
+    f.cropName = spec.name;
+    f.plantedAt = Date.now();
+    f.matureAt = Date.now() + spec.growMinutes * 60 * 1000;
+    f.yield = spec.yield;
+    f.ripe = false;
+    profile.estate.recentLogs.unshift(`[Web控制台] 在田块 #${slot + 1} 播种了【${spec.name}】，支出 ${spec.cost} 币`);
+    bumpProfile(profile);
+    return { message: `播种成功！预计 ${spec.growMinutes} 分钟后成熟` };
+  }
+
+  if (action === 'fertilizeFarm') {
+    const slot = parseInt(payload.slot, 10);
+    if (!profile.estate.farms || !profile.estate.farms[slot]) throw new Error('农田地块不存在');
+    const f = profile.estate.farms[slot];
+    if (!f.crop || f.ripe) throw new Error('当前没有正在生长的作物');
+    const cost = 150;
+    if ((profile.coins || 0) < cost) throw new Error(`高级肥料需 ${cost} 游戏币`);
+    profile.coins -= cost;
+    f.matureAt = Math.max(Date.now(), (f.matureAt || Date.now()) - 5 * 60 * 1000);
+    if (Date.now() >= f.matureAt) f.ripe = true;
+    profile.estate.recentLogs.unshift(`[Web控制台] 为田块 #${slot + 1} 施加了有机促熟复合肥，缩短 5 分钟生长期`);
+    bumpProfile(profile);
+    return { message: '施肥成功！作物生长期已大幅加速' };
+  }
+
+  if (action === 'buildRanch') {
+    if (!profile.estate.ranches) profile.estate.ranches = [];
+    const maxPens = 4;
+    if (profile.estate.ranches.length >= maxPens) throw new Error(`牧场圈舍已达上限 ${maxPens} 间`);
+    const cost = 5000;
+    if ((profile.coins || 0) < cost) throw new Error(`兴建圈舍需要 ${cost} 游戏币`);
+    profile.coins -= cost;
+    profile.estate.ranches.push({
+      id: profile.estate.ranches.length + 1,
+      animal: '',
+      animalName: '',
+      count: 0,
+      fullness: 100,
+      lastFedAt: Date.now()
+    });
+    profile.estate.recentLogs.unshift(`[Web控制台] 兴建了第 ${profile.estate.ranches.length} 间恒温牧场圈舍，支出 ${cost} 币`);
+    bumpProfile(profile);
+    return { message: `建设成功！现有 ${profile.estate.ranches.length} 间圈舍` };
+  }
+
+  if (action === 'buyLivestock') {
+    const slot = parseInt(payload.slot, 10);
+    if (!profile.estate.ranches || !profile.estate.ranches[slot]) throw new Error('圈舍不存在');
+    const r = profile.estate.ranches[slot];
+    const catalog = {
+      cow: { name: '纯种安格斯牛', cost: 3000, yieldItem: '特级安格斯牛肉', yieldQty: 10 },
+      sheep: { name: '黑头美利奴羊', cost: 1500, yieldItem: '优质羊毛', yieldQty: 15 },
+      chicken: { name: '芦花土鸡群', cost: 800, yieldItem: '无抗土鸡蛋', yieldQty: 40 }
+    };
+    const type = payload.type || 'cow';
+    const spec = catalog[type] || catalog.cow;
+    if ((profile.coins || 0) < spec.cost) throw new Error(`购入【${spec.name}】需 ${spec.cost} 游戏币`);
+    profile.coins -= spec.cost;
+    r.animal = type;
+    r.animalName = spec.name;
+    r.count = (r.count || 0) + 1;
+    r.yieldItem = spec.yieldItem;
+    r.yieldQty = spec.yieldQty;
+    r.fullness = 100;
+    profile.estate.recentLogs.unshift(`[Web控制台] 在圈舍 #${slot + 1} 引进了 1 头【${spec.name}】，支出 ${spec.cost} 币`);
+    bumpProfile(profile);
+    return { message: `引种成功！【${spec.name}】已健康入栏` };
+  }
+
+  if (action === 'feedLivestock' || action === 'feedRanchSlot') {
+    const slot = parseInt(payload.slot, 10);
+    if (!profile.estate.ranches || !profile.estate.ranches[slot]) throw new Error('圈舍不存在');
+    const r = profile.estate.ranches[slot];
+    if (!r.animal) throw new Error('该圈舍尚未入栏牲畜');
+    if (!profile.estate.warehouse) profile.estate.warehouse = {};
+    const wh = profile.estate.warehouse;
+    const hasGrass = (wh['高产黑麦草'] || wh['小麦'] || 0) > 0;
+    let cost = 0;
+    if (hasGrass) {
+      if (wh['高产黑麦草'] > 0) wh['高产黑麦草']--;
+      else wh['小麦']--;
+    } else {
+      cost = 100;
+      if ((profile.coins || 0) < cost) throw new Error('仓库无多余牧草且游戏币不足采购饲料');
+      profile.coins -= cost;
+    }
+    r.fullness = 100;
+    const yItem = r.yieldItem || '特级安格斯牛肉';
+    const addQty = Math.max(1, Math.floor((r.yieldQty || 10) / 2));
+    wh[yItem] = (wh[yItem] || 0) + addQty;
+    profile.estate.recentLogs.unshift(`[Web控制台] 喂养了圈舍 #${slot + 1} 的【${r.animalName}】，产出 ${addQty} 件【${yItem}】存入仓库`);
+    bumpProfile(profile);
+    return { message: `喂养完成！获得 ${addQty} 件【${yItem}】并存入大宗仓库` };
+  }
+
+  if (action === 'buyHouse') {
+    const houseCatalog = {
+      apt: { name: '赛博豪华单身公寓', cost: 50000, dailyRent: 2500 },
+      shop: { name: '商业街核心便利店', cost: 180000, dailyRent: 10000 },
+      office: { name: '甲级CBD写字楼层', cost: 600000, dailyRent: 38000 },
+      hotel: { name: '滨海五星级度假酒店', cost: 2000000, dailyRent: 150000 }
+    };
+    const type = payload.type || 'apt';
+    const spec = houseCatalog[type];
+    if (!spec) throw new Error('未知的房产类型');
+    if ((profile.coins || 0) < spec.cost) throw new Error(`购买【${spec.name}】需要 ${spec.cost} 游戏币`);
+    profile.coins -= spec.cost;
+    if (!profile.estate.houses) profile.estate.houses = [];
+    profile.estate.houses.push({
+      id: type,
+      name: spec.name,
+      cost: spec.cost,
+      dailyRent: spec.dailyRent,
+      boughtAt: Date.now()
+    });
+    profile.estate.pendingRent = (profile.estate.pendingRent || 0) + spec.dailyRent;
+    profile.estate.recentLogs.unshift(`[Web控制台] 购置了房产【${spec.name}】，支出 ${spec.cost} 币`);
+    bumpProfile(profile);
+    return { message: `购置成功！【${spec.name}】已加入您的名下，每日产生租金收益` };
+  }
+
+  // --- ⚽ FUT 绿茵俱乐部与卡牌动作 ---
+  if (action === 'futOpenPack') {
+    const packType = payload.pack || 'gold';
+    const cost = packType === 'icon' ? 200000 : 50000;
+    if ((profile.coins || 0) < cost) throw new Error(`游戏币不足！开包需要 ${cost} 币`);
+    profile.coins -= cost;
+    if (!profile.fut) profile.fut = { clubName: '海豹竞技联队', formation: '4-3-3', players: [] };
+    
+    const goldPool = [
+      { name: '埃尔林·哈兰德', pos: 'ST', ovr: 89, pac: 89, sho: 93, pas: 68, dri: 80, def: 45, phy: 88, rarity: 'gold' },
+      { name: '凯文·德布劳内', pos: 'CM', ovr: 88, pac: 72, sho: 86, pas: 94, dri: 87, def: 65, phy: 78, rarity: 'gold' },
+      { name: '维尼修斯·儒尼奥尔', pos: 'LW', ovr: 88, pac: 95, sho: 82, pas: 80, dri: 90, def: 35, phy: 68, rarity: 'gold' },
+      { name: '布卡约·萨卡', pos: 'RW', ovr: 86, pac: 86, sho: 83, pas: 82, dri: 87, def: 55, phy: 70, rarity: 'gold' },
+      { name: '维吉尔·范戴克', pos: 'CB', ovr: 88, pac: 78, sho: 60, pas: 71, dri: 72, def: 89, phy: 86, rarity: 'gold' },
+      { name: '阿利松·贝克尔', pos: 'GK', ovr: 87, pac: 85, sho: 86, pas: 85, dri: 89, def: 54, phy: 88, rarity: 'gold' }
+    ];
+    const iconPool = [
+      { name: '齐内丁·齐达内', pos: 'CAM', ovr: 94, pac: 84, sho: 90, pas: 95, dri: 94, def: 75, phy: 84, rarity: 'icon' },
+      { name: '罗纳尔多·纳扎里奥', pos: 'ST', ovr: 95, pac: 96, sho: 94, pas: 80, dri: 95, def: 42, phy: 80, rarity: 'icon' },
+      { name: '保罗·马尔蒂尼', pos: 'CB', ovr: 93, pac: 86, sho: 56, pas: 75, dri: 70, def: 95, phy: 83, rarity: 'icon' },
+      { name: '列夫·雅辛', pos: 'GK', ovr: 94, pac: 93, sho: 90, pas: 88, dri: 94, def: 60, phy: 92, rarity: 'icon' }
+    ];
+    const pool = packType === 'icon' ? iconPool : goldPool;
+    const drawn = pool[Math.floor(Math.random() * pool.length)];
+    if (!profile.fut.players) profile.fut.players = [];
+    const cardId = 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const cardObj = {
+      id: cardId,
+      name: drawn.name,
+      pos: drawn.pos,
+      ovr: drawn.ovr,
+      pac: drawn.pac,
+      sho: drawn.sho,
+      pas: drawn.pas,
+      dri: drawn.dri,
+      def: drawn.def,
+      phy: drawn.phy,
+      rarity: drawn.rarity
+    };
+    profile.fut.players.unshift(cardObj);
+
+    // 存储至 achievements 真实目录
+    try {
+      const achievementsDir = path.resolve(__dirname, '../../achievements');
+      const safeUserKey = String(profile.id || '').replace(/[:\\/*?"<>|\x00-\x1f]/g, '_').trim();
+      const userCardsDir = path.join(achievementsDir, 'cards', safeUserKey);
+      if (!fs.existsSync(userCardsDir)) fs.mkdirSync(userCardsDir, { recursive: true });
+      fs.writeFileSync(path.join(userCardsDir, `${cardId}.json`), JSON.stringify({
+        card_id: cardId,
+        name: drawn.name,
+        position: drawn.pos,
+        ovr: drawn.ovr,
+        tier: drawn.rarity,
+        tier_name: drawn.rarity === 'icon' ? '传奇偶像' : '黄金稀有',
+        owner: safeUserKey,
+        stats: {
+          pac: drawn.pac, sho: drawn.sho, pas: drawn.pas,
+          dri: drawn.dri, def: drawn.def, phy: drawn.phy
+        },
+        created_at: Math.floor(Date.now() / 1000)
+      }, null, 2), 'utf8');
+
+      const userSquadPath = path.join(achievementsDir, 'squads', `${safeUserKey}.json`);
+      let sq = { active: { pvp: 'default', pve: 'default' }, slots: { default: { formation: profile.fut.formation || '4-3-3', starters: {}, bench: [] } } };
+      if (fs.existsSync(userSquadPath)) {
+        try { sq = JSON.parse(fs.readFileSync(userSquadPath, 'utf8')); } catch (_) {}
+      }
+      if (!sq.slots) sq.slots = { default: { formation: profile.fut.formation || '4-3-3', starters: {}, bench: [] } };
+      if (!sq.slots.default) sq.slots.default = { formation: profile.fut.formation || '4-3-3', starters: {}, bench: [] };
+      if (!sq.slots.default.starters) sq.slots.default.starters = {};
+      if (!sq.slots.default.bench) sq.slots.default.bench = [];
+      if (!sq.slots.default.starters[drawn.pos]) {
+        sq.slots.default.starters[drawn.pos] = cardId;
+      } else {
+        sq.slots.default.bench.push(cardId);
+      }
+      fs.writeFileSync(userSquadPath, JSON.stringify(sq, null, 2), 'utf8');
+    } catch (e) {
+      console.warn('[FUT Card Save Error]:', e);
+    }
+    
+    const ovrSum = profile.fut.players.slice(0, 11).reduce((acc, cur) => acc + cur.ovr, 0);
+    profile.fut.ovr = Math.round(ovrSum / Math.min(11, profile.fut.players.length));
+    
+    profile.estate.recentLogs.unshift(`[Web控制台] 开启【${packType === 'icon' ? '传奇偶像包' : '黄金球员包'}】，开出【${drawn.name} (OVR ${drawn.ovr} ${drawn.pos})】！`);
+    bumpProfile(profile);
+    return { message: `🎉 恭喜开出【${drawn.name}】(OVR ${drawn.ovr} ${drawn.pos})！已加入俱乐部阵容`, card: cardObj };
+  }
+
+  if (action === 'futReplenish') {
+    if (!profile.estate.warehouse) profile.estate.warehouse = {};
+    const wh = profile.estate.warehouse;
+    let itemUsed = '';
+    if (wh['特级安格斯牛肉'] > 0) {
+      wh['特级安格斯牛肉']--;
+      itemUsed = '特级安格斯牛肉';
+    } else if (wh['小麦'] > 0) {
+      wh['小麦']--;
+      itemUsed = '庄园谷物能量餐';
+    } else {
+      throw new Error('庄园仓库中没有【特级安格斯牛肉】或【小麦】，请先在农牧庄园收获！');
+    }
+    if (!profile.fut) profile.fut = {};
+    profile.fut.stamina = 100;
+    profile.fut.buff = '名誉教练顶级应援 (+15% 射门骰点)';
+    profile.estate.recentLogs.unshift(`[Web控制台] 调拨庄园特产【${itemUsed}】全额恢复了 FUT 球队体能与士气`);
+    bumpProfile(profile);
+    return { message: `已消耗 1 件【${itemUsed}】，全队体能与士气恢复至 100%！` };
+  }
+
+  if (action === 'futSetFormation') {
+    if (!profile.fut) profile.fut = {};
+    profile.fut.formation = String(payload.formation || '4-3-3');
+    try {
+      const achievementsDir = path.resolve(__dirname, '../../achievements');
+      const safeUserKey = String(profile.id || '').replace(/[:\\/*?"<>|\x00-\x1f]/g, '_').trim();
+      const userSquadPath = path.join(achievementsDir, 'squads', `${safeUserKey}.json`);
+      if (fs.existsSync(userSquadPath)) {
+        const sq = JSON.parse(fs.readFileSync(userSquadPath, 'utf8'));
+        if (sq && sq.slots && sq.slots.default) {
+          sq.slots.default.formation = profile.fut.formation;
+          fs.writeFileSync(userSquadPath, JSON.stringify(sq, null, 2), 'utf8');
+        }
+      }
+    } catch (_) {}
+    profile.estate.recentLogs.unshift(`[Web控制台] 切换了 FUT 球队战术阵型为【${profile.fut.formation}】`);
+    bumpProfile(profile);
+    return { message: `战术阵型已调整为【${profile.fut.formation}】` };
+  }
+
+  throw new Error(`未知操作: ${action}`);
+}
+
+function bumpProfile(profile) {
+  profile.syncVersion = (profile.syncVersion || 0) + 1;
+  profile.lastWebActionAt = Date.now();
+  profile._dirty = true;
+  populateVeinsForProfile(profile);
+  estateProfiles.set(profile.id, profile);
+  saveEstateDataToDisk();
+}
+
+function getSessionFromRequest(req, body = null) {
+  const urlObj = new URL(req.url, 'http://127.0.0.1');
+  let token = req.headers['x-session-token'] || (body && (body.token || body.sessionToken)) || urlObj.searchParams.get('token');
+  if (!token && req.headers.authorization) {
+    token = req.headers.authorization.replace(/^Bearer\s+/i, '');
+  }
+  if (!token) return null;
+  const sess = estateSessions.get(token);
+  if (!sess || Date.now() > sess.expiresAt || estateEngine.identityStatus(sess.playerId) || (Number(sess.identityEpoch)||0)!==estateEngine.sessionEpoch(sess.playerId)) return null;
+  const liveName=estateProfiles.get(sess.playerId)?.name;if(liveName)sess.playerName=liveName;
+  return sess;
+}
+
+const tabletopCardImages = require('./tabletop_card_images');
+const tabletopCardCache = new Map();
+async function renderTabletopCard(params) {
+  const {game,card,key} = tabletopCardImages.resolveCard(params);
+  if (tabletopCardCache.has(key)) return tabletopCardCache.get(key);
+  const w=220,h=300,canvas=createCanvas(w+8,h+8),ctx=canvas.getContext('2d');
+  if (game==='blackjack') drawNumberCard(ctx,card,4,4,w,h);
+  else if (game==='fourKnife') drawPlayingCard(ctx,card,4,4,w,h);
+  else if (game==='love') {ctx.scale(2,2);drawLoveCard(ctx,card,2,2,w/2,h/2,false);}
+  else if (card.hidden) drawPlayingCard(ctx,card,4,4,w,h);
+  else if (game==='dmd') {ctx.scale(2,2);drawDmdCard(ctx,card,2,2,w/2,h/2,false);}
+  else if (game==='fishingCard') {ctx.scale(2,2);drawFishingCardFace(ctx,card,2,2,w/2,h/2,true);}
+  else if (game==='tomb') drawTombTreasure(ctx,card,4,4,w,h);
+  else if (game==='alchemy') drawAlchemyCard(ctx,card,4,4,w,h,await cachedImage(path.join(ALCHEMY_ASSET_DIR,tabletopCardImages.alchemyFiles[card.attr])));
+  else if (game==='blackjackTrump') {
+    roundedRect(ctx,4,4,w,h,8);ctx.fillStyle='#cec3a3';ctx.fill();ctx.strokeStyle='#65543b';ctx.lineWidth=7;ctx.stroke();
+    ctx.strokeStyle='rgba(82,67,43,.35)';ctx.lineWidth=2;ctx.strokeRect(16,16,w-24,h-24);
+    // Worn paper, name only; readable effects belong to the HTML inspector.
+    for(let i=0;i<70;i++){ctx.fillStyle=i%2?'rgba(73,61,39,.07)':'rgba(255,249,220,.15)';ctx.fillRect(18+(i*43)%(w-32),18+(i*71)%(h-32),2+(i%4),10+(i%9));}
+    ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#28261e';ctx.font='700 70px "Microsoft YaHei",sans-serif';
+    const characters=Array.from(card.name),lines=[];for(let i=0;i<characters.length;i+=2)lines.push(characters.slice(i,i+2).join(''));
+    lines.forEach((line,i)=>ctx.fillText(line,w/2+4,h/2+4+(i-(lines.length-1)/2)*78,w-32));
+  }
+  const buffer=canvas.toBuffer('image/png');tabletopCardCache.set(key,buffer);return buffer;
+}
+const webGuestIdentity=require('./web_guest_identity');
+const webGuests=webGuestIdentity.createGuestIdentity(ESTATE_DATA_DIR);
+async function handleHttpRequest(req,res){
+  const parsedUrl = new URL(req.url, 'http://127.0.0.1');
+  const pathname = parsedUrl.pathname;
+  if(req.method==='GET' && pathname==='/api/tabletop/card') {
+    try { const buffer=await renderTabletopCard(parsedUrl.searchParams);res.setHeader('Cache-Control','public, max-age=86400');sendImage(res,buffer,'image/png'); }
+    catch(error) {sendJson(res,400,{ok:false,error:error.message});}return;
+  }
+
   if (req.method === 'OPTIONS') {
-    res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS' });
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-session-token, x-guest-token',
+      'Access-Control-Allow-Methods': 'POST, GET, OPTIONS'
+    });
     res.end();
     return;
   }
-  if (req.method === 'GET' && req.url === '/health') {
-    sendJson(res, 200, { ok: true, service: 'affection-renderer' });
+
+  if (await cricketHttp(req,res,parsedUrl)) return;
+
+  if(req.method==='POST'&&pathname==='/api/guest/session'){
+    try{const body=await readJson(req),token=req.headers['x-guest-token'],existing=token&&webGuests.verify(token);
+      if(token&&!existing){sendJson(res,401,{ok:false,error:'游客凭证已过期，请重新进入'});return;}
+      res.setHeader('Cache-Control','no-store');
+      sendJson(res,200,{ok:true,...(existing?{token,playerId:existing.playerId,playerName:existing.playerName,expiresAt:existing.expiresAt}:webGuests.issue(body.playerName))});
+    }catch(error){sendJson(res,400,{ok:false,error:error.message});}return;
+  }
+
+  // Static Estate Console Web Page
+  if (req.method === 'GET' && (pathname === '/' || pathname === '/estate' || pathname === '/estate/' || pathname === '/console')) {
+    try {
+      if (fs.existsSync(ESTATE_CONSOLE_HTML_FILE)) {
+        const html = fs.readFileSync(ESTATE_CONSOLE_HTML_FILE, 'utf8');
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control':'no-cache' });
+        res.end(html);
+        return;
+      }
+    } catch (_) {}
+  }
+
+  if (req.method === 'GET' && pathname === '/health') {
+    sendJson(res, 200, { ok: true, service: 'affection-renderer', estateRulesBuild:estateLoadedRules, estateRules:'source-v1', estateExternal:'source-v1', estateEconomyTransactions:'lean-v1', estateRealtime:'ws-v1',estateAccounts:'rename-v1',estateIdentityTransactions:'v1',estateIdentityBindings:'v1',estateGroupBindings:'v1',estateHoldings:'v1',estateGuestIdentity:'signed-v1',estateWebTransactions:'v1',estateQQGames:'source-v1', estateIndustry:'source-v1', estateMultiplayer:'source-v1', estateFinance:'source-v1', estateScratch:'source-v1', estateArcade:'source-v1', estateLeisure:'source-v1', estateCards:'source-v1', estateCanvas:'browser-v1', estateMedia:'binary-v1', estateUi:'20261013-fx-intent-heart' });
     return;
   }
+
+  // --- Estate Web Console APIs ---
+  const estateVisualFiles = {
+    '/estate/estate_visual.css': ['estate_visual.css', 'text/css; charset=utf-8'],
+    '/estate/art/icons.png': ['assets/estate-icons.png', 'image/png'],
+    '/estate/art/yard.png': ['assets/auction-yard.png', 'image/png'],
+    '/estate/art/table.png': ['assets/casino-table.png', 'image/png'],
+    '/estate/art/water.png': ['assets/fishing-water.png', 'image/png']
+  };
+  if (req.method === 'GET' && estateVisualFiles[pathname]) {
+    const [file,mime] = estateVisualFiles[pathname];
+    res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-cache'});
+    res.end(fs.readFileSync(path.join(__dirname,file)));return;
+  }
+  const canvasAsset=/^\/estate\/canvas-art\/((?:casino-table|dice-table|fishing-water|auction-yard|auction-open|bounty-hunt|bounty-result)\.png|alchemy\/(?:alchemy-background|spirit|water|fire|earth|air|conservation|dark-sacrifice|snatch|oracle|time-machine)\.png)$/.exec(pathname);
+  if(req.method==='GET'&&canvasAsset){const file=path.join(ASSET_DIR,canvasAsset[1]);if(!fs.existsSync(file)){sendJson(res,404,{ok:false,error:'素材不存在'});return;}res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'public, max-age=86400'});res.end(fs.readFileSync(file));return;}
+  const fishAsset=/^\/estate\/fish\/(fish-\d{3})\.png$/.exec(pathname);
+  if(req.method==='GET'&&fishAsset){
+    const file=path.join(DEFAULT_FISH_SPRITE_DIR,fishAsset[1]+'.png');
+    if(!fs.existsSync(file)){sendJson(res,404,{ok:false,error:'鱼类图片不存在'});return;}
+    res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'public, max-age=86400'});res.end(fs.readFileSync(file));return;
+  }
+  if (req.method === 'GET' && ['/estate/estate_domain_client.js','/estate/arcade_domain_client.js','/estate/leisure_domain_client.js','/estate/cards_domain_client.js','/estate/native_games_client.js','/estate/browser_canvas.js','/estate/realtime_client.js'].includes(pathname)) {
+    const code=fs.readFileSync(path.join(__dirname,path.basename(pathname)),'utf8');
+    if(pathname==='/estate/browser_canvas.js'){const compressed=require('node:zlib').gzipSync(code);const gzip=/\bgzip\b/.test(req.headers['accept-encoding']||'');res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'public, max-age=86400','Vary':'Accept-Encoding',...(gzip?{'Content-Encoding':'gzip'}:{})});res.end(gzip?compressed:code);return;}
+    res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-cache'});res.end(code);return;
+  }
+  if(req.method==='POST' && pathname==='/api/estate/logout') {
+    const session=getSessionFromRequest(req);const token=req.headers['x-session-token'];
+    if(session && token){estateSessions.delete(token);saveEstateSessionsToDisk();realtimeEvents.revoke(token);}
+    sendJson(res,200,{ok:true});return;
+  }
+  if (['/api/estate/domain','/api/estate/command'].includes(pathname)) {
+    try {
+      const mutate=pathname.endsWith('/command');
+      if(req.method!==(mutate?'POST':'GET')) {sendJson(res,405,{ok:false,error:'不支持的方法'});return;}
+      const body=mutate?await readJson(req):{},session=getSessionFromRequest(req,body);
+      if(!session) {sendJson(res,401,{ok:false,error:'登录态已失效'});return;}
+      if(body.domain==='external')throw Error('外部结算仅允许可信插件调用');
+      const result=await estateEngine.run(session.playerId,mutate?body.domain:null,body.args||[],{requestId:mutate?body.requestId:undefined,diagnosticTarget:mutate?body.diagnosticTarget:String(parsedUrl.searchParams.get('diagnosticTarget')||'')});
+      sendJson(res,200,result);
+    }catch(error){sendJson(res,400,{ok:false,error:error.message});}return;
+  }
+  if (['/api/estate/plugin-command','/api/estate/plugin-economy','/api/estate/plugin-binding','/api/estate/world','/api/estate/world/ack'].includes(pathname)) {
+    if(!globalSealConfig.estatePluginSecret || req.headers['x-estate-plugin-key']!==globalSealConfig.estatePluginSecret){sendJson(res,403,{ok:false,error:'请先通过 .庄园 网页 初始化联动凭证；插件和后端需同时更新'});return;}
+    let bindingActorId=null;
+    try {
+      if(pathname==='/api/estate/world' && req.method==='GET') sendJson(res,200,{ok:true,world:estateEngine.shared()});
+      else if(pathname==='/api/estate/world/ack' && req.method==='POST') {const body=await readJson(req);estateEngine.ackFees(body.ids);sendJson(res,200,{ok:true});}
+      else if(pathname==='/api/estate/plugin-binding' && req.method==='POST') {
+        const body=await readJson(req),binding=body.binding;
+        const groupOnly=binding?.mode==='group';
+        if(groupOnly){
+          // The official identity bridge also maps groups between two Bot apps.
+          // Keep actor/source proof checks; both targets use the same guarded
+          // group migration transaction and must never merge user wallets.
+          const validTarget=/^QQ-Group:\d+$/.test(binding.targetGroupId)||/^OpenQQ-Group:[^-]+-.+$/.test(binding.targetGroupId);
+          if(binding.targetId!==body.profile?.id||binding.sourceId!==binding.sourceGroupId||!/^OpenQQ-Group:[^-]+-.+$/.test(binding.sourceGroupId)||!validTarget)throw Error('无效的群绑定身份映射');
+        }else if(!binding||binding.sourceId!==body.profile?.id||!(/^(?:OpenQQ:[^-]+-.+|OpenQQCH:.+)$/.test(binding.sourceId))||!/^QQ:\d+$/.test(binding.targetId))throw Error('无效的绑定身份映射');
+        for(const key of ['sourceGroupId','targetGroupId'])if(binding[key]!=null&&(typeof binding[key]!=='string'||binding[key].length>120))throw Error('无效的绑定群标识');
+        bindingActorId=groupOnly?binding.targetId:binding.sourceId;
+        const result=await estateEngine.run(groupOnly?binding.targetId:binding.sourceId,'account',groupOnly?['group-bind',binding.sourceGroupId,binding.targetGroupId]:['bind',binding.targetId,binding.sourceGroupId||'',binding.targetGroupId||''],{requestId:body.requestId,incoming:body.profile,snapshot:body.world,trustedPlugin:true,qqContext:{privilegeLevel:0,isPrivate:true,groupId:binding.sourceGroupId||'',binding}});
+        sendJson(res,200,{...result,boundProfile:estateProfiles.get(binding.targetId)||null,world:estateEngine.shared()});
+      }
+      else if(pathname==='/api/estate/plugin-economy' && req.method==='POST') {
+        const body=await readJson(req);
+        if(body.economyProtocol!=null){
+          if(body.economyProtocol!=='lean-v1'||typeof body.actorId!=='string'||!body.actorId||body.actorId.length>120||body.profile!=null||body.world?.economyConfigOnly!=='v1')throw Error('无效的精简外部结算请求');
+          const result=await estateEngine.run(body.actorId,'external',body.args,{requestId:body.requestId,snapshot:body.world,trustedPlugin:true,diceMaster:body.diceMaster===true,externalLean:true});
+          sendJson(res,200,{...result,world:estateEngine.shared()});return;
+        }
+        if(!body.profile?.id)throw Error('缺少外部结算档案');
+        const result=await estateEngine.run(body.profile.id,'external',body.args,{requestId:body.requestId,incoming:body.profile,snapshot:body.world,trustedPlugin:true,diceMaster:body.diceMaster===true});
+        sendJson(res,200,{...result,world:estateEngine.shared()});
+      }
+      else if(pathname==='/api/estate/plugin-command' && req.method==='POST') {
+        const body=await readJson(req),profile=body.profile;
+        if(!profile?.id||(!profile.registered&&body.domain!=='account'))throw Error('未注册的庄园档案');
+        const result=await estateEngine.run(profile.id,body.domain,body.args,{requestId:body.requestId,incoming:profile,snapshot:body.world,qqContext:body.context,trustedPlugin:true});
+        if(body.context&&!body.context.isPrivate&&body.context.groupId) cricket.grantGroupAccess(body.context.groupId,profile.id);
+        sendJson(res,200,{...result,world:estateEngine.shared()});
+      }else sendJson(res,405,{ok:false,error:'不支持的方法'});
+    }catch(error){sendJson(res,400,{ok:false,error:error.message,...(error.bindingConflict===true?{bindingConflict:true,...(bindingActorId?{bindingExit:estateEngine.bindingExitRooms(bindingActorId)}:{})}:{})});}return;
+  }
+
+  // 1. Plugin registers temporary ticket (valid for 2 minutes)
+  if (req.method === 'POST' && pathname === '/api/estate/ticket') {
+    try {
+      const body = await readJson(req);
+      if(globalSealConfig.estatePluginSecret && body.config?.estatePluginSecret!==globalSealConfig.estatePluginSecret) {sendJson(res,403,{ok:false,error:'庄园联动密钥不匹配，请核对当前运行的插件'});return;}
+      if (!body.playerId || !body.playerName || !body.code) {
+        sendJson(res, 400, { ok: false, error: '缺少必需字段' });
+        return;
+      }
+      if(estateEngine.identityStatus(String(body.playerId))){sendJson(res,409,{ok:false,error:'该身份已迁移，请使用新身份登录',identity:estateEngine.identityStatus(String(body.playerId))});return;}
+      if(body.profile&&body.profile.id!==String(body.playerId))throw Error('登录凭证与档案身份不匹配');
+      const normName = String(body.playerName).trim().toLowerCase();
+      const expiresAt = body.expiresAt || (Date.now() + 120_000);
+      estateTickets.set(normName, {
+        playerId: String(body.playerId),
+        playerName: String(body.playerName).trim(),
+        code: String(body.code).trim(),
+        expiresAt,identityEpoch:estateEngine.sessionEpoch(String(body.playerId))
+      });
+      if (body.profile) {
+        estateEngine.canonicalEstateReferences(body.profile);
+        const existingProfile = estateProfiles.get(String(body.playerId));
+        const p = existingProfile && Number(existingProfile.syncVersion || 0) > Number(body.profile.syncVersion || 0) ? existingProfile : body.profile;
+        if (!p.syncVersion) p.syncVersion = 1;
+        populateVeinsForProfile(p);
+        estateProfiles.set(String(body.playerId), p);
+        saveEstateDataToDisk();
+      }
+      if (body.botName) {
+        setBotName(body.botName);
+      }
+      if (body.config) {
+        setSealConfig(body.config);
+      }
+      if (body.estateWorld) estateEngine.adopt(body.estateWorld);
+      if (typeof body.groupId === 'string' && body.groupId && !/^private:/.test(body.groupId)) {
+        cricket.grantGroupAccess(body.groupId, String(body.playerId));
+      }
+      sendJson(res, 200, { ok: true, expiresAt, estateAuthority:'source-v1',financeAuthority:estateEngine.shared().financeAuthority });
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: e.message });
+    }
+    return;
+  }
+
+  // 1.1 System configuration query and sync
+  if (req.method === 'GET' && pathname === '/api/system/config') {
+    sendJson(res, 200, { ok: true, botName: configuredBotName });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/system/config') {
+    try {
+      const body = await readJson(req);
+      if (body.botName) setBotName(body.botName);
+      sendJson(res, 200, { ok: true, botName: configuredBotName });
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: e.message });
+    }
+    return;
+  }
+
+  // 2. Web client login with Name and 2-min Temporary Password
+  if (req.method === 'POST' && pathname === '/api/estate/login') {
+    try {
+      const body = await readJson(req);
+      const name = String(body.name || '').trim().toLowerCase();
+      const code = String(body.code || '').trim();
+      const ticket = estateTickets.get(name);
+      if (!ticket) {
+        sendJson(res, 401, { ok: false, error: '未找到该玩家的准入凭证，请先在私聊中输入【.庄园 网页】获取！' });
+        return;
+      }
+      if(estateEngine.identityStatus(ticket.playerId)||(Number(ticket.identityEpoch)||0)!==estateEngine.sessionEpoch(ticket.playerId)){estateTickets.delete(name);sendJson(res,401,{ok:false,error:'账户身份已更新，请重新获取准入凭证'});return;}
+      if (Date.now() > ticket.expiresAt) {
+        estateTickets.delete(name);
+        sendJson(res, 401, { ok: false, error: '准入临时密码已失效（超过 2 分钟有效期），请在私聊重新输入【.庄园 网页】获取！' });
+        return;
+      }
+      if (ticket.code !== code) {
+        sendJson(res, 401, { ok: false, error: '准入临时密码不正确，请核对后重试！' });
+        return;
+      }
+
+      // Validated! Issue session token (valid 24h)
+      const token = crypto.randomBytes(24).toString('hex');
+      estateSessions.set(token, {
+        playerId: ticket.playerId,
+        playerName: ticket.playerName,
+        expiresAt: Date.now() + 86_400_000,identityEpoch:estateEngine.sessionEpoch(ticket.playerId)
+      });
+      saveEstateSessionsToDisk();
+
+      const profile = estateProfiles.get(ticket.playerId) || { id: ticket.playerId, name: ticket.playerName, coins: 0, estate: {} };
+      populateVeinsForProfile(profile);
+      sendJson(res, 200, {
+        ok: true,
+        token,
+        player: profile
+      });
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: e.message });
+    }
+    return;
+  }
+
+  // 3. Web client gets live player profile
+  if (req.method === 'GET' && pathname === '/api/estate/profile') {
+    const sess = getSessionFromRequest(req);
+    if (!sess) {
+      sendJson(res, 401, { ok: false, error: '未登录或登录态已失效' });
+      return;
+    }
+    const profile = estateProfiles.get(sess.playerId);
+    if (!profile) {
+      sendJson(res, 404, { ok: false, error: '玩家数据未同步' });
+      return;
+    }
+    populateVeinsForProfile(profile);
+    sendJson(res, 200, { ok: true, profile });
+    return;
+  }
+
+  // Web query user profile by userId or playerId
+  if (req.method === 'GET' && pathname === '/api/profile') {
+    const session=getSessionFromRequest(req);
+    if(!session){sendJson(res,401,{ok:false,error:'登录态已失效'});return;}
+    const userId = parsedUrl.searchParams ? (parsedUrl.searchParams.get('userId') || parsedUrl.searchParams.get('playerId')) : null;
+    if (!userId) {
+      sendJson(res, 400, { ok: false, error: '缺少 userId 参数' });
+      return;
+    }
+    if(userId!==session.playerId){sendJson(res,403,{ok:false,error:'不能读取他人的私人档案'});return;}
+    let profile = estateProfiles.get(userId);
+    if (!profile) {
+      sendJson(res,404,{ok:false,error:'档案尚未同步'});return;
+    } else {
+      ensureProfileDefaults(profile);
+    }
+    sendJson(res, 200, { ok: true, profile });
+    return;
+  }
+
+  // 4. Web client executes an estate action (build, demolish, recipe, upgrade, etc.)
+  if (req.method === 'POST' && pathname === '/api/estate/action') {
+    let body;
+    try {
+      body = await readJson(req);
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: '无效请求格式' });
+      return;
+    }
+    const sess = getSessionFromRequest(req, body);
+    if (!sess) {
+      sendJson(res, 401, { ok: false, error: '未登录或登录态已失效' });
+      return;
+    }
+    try {
+      const resData = await executeEstateAction(sess.playerId, body.action, body.payload,body.requestId);
+      const updatedProfile = estateProfiles.get(sess.playerId);
+      if (updatedProfile) populateVeinsForProfile(updatedProfile);
+      sendJson(res, 200, { ok: true, profile: updatedProfile, state:resData.state, rejected:resData.rejected, message: resData.message });
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: e.message });
+    }
+    return;
+  }
+
+  // 5. Plugin checks for web updates or pulls latest profile
+  if (req.method === 'GET' && pathname === '/api/estate/sync') {
+    const playerId = parsedUrl.searchParams.get('playerId');
+    const plugin=globalSealConfig.estatePluginSecret&&req.headers['x-estate-plugin-key']===globalSealConfig.estatePluginSecret;
+    const session=getSessionFromRequest(req);
+    if(!plugin&&session?.playerId!==playerId){sendJson(res,403,{ok:false,error:'无效联动凭证'});return;}
+    const version = parseInt(parsedUrl.searchParams.get('version') || '0', 10);
+    const profile = estateProfiles.get(playerId);
+    if(estateEngine.identityStatus(playerId)){sendJson(res,200,{ok:true,updated:true,deleted:true,identity:estateEngine.identityStatus(playerId)});return;}
+    if (profile && (profile.syncVersion || 0) > version) {
+      sendJson(res, 200, { ok: true, updated: true, profile });
+    } else {
+      sendJson(res, 200, { ok: true, updated: false });
+    }
+    return;
+  }
+
+  // 6. Plugin pushes latest profile to server
+  if (req.method === 'POST' && pathname === '/api/estate/sync') {
+    if(!globalSealConfig.estatePluginSecret||req.headers['x-estate-plugin-key']!==globalSealConfig.estatePluginSecret){sendJson(res,403,{ok:false,error:'无效联动凭证'});return;}
+    try {
+      const body = await readJson(req);
+      if (body.config) {
+        setSealConfig(body.config);
+      }
+      if (body.profile && body.profile.id) {
+        if(estateEngine.identityStatus(body.profile.id)){sendJson(res,409,{ok:false,error:'该身份已迁移，不能上传旧档案',identity:estateEngine.identityStatus(body.profile.id)});return;}
+        estateEngine.canonicalEstateReferences(body.profile);
+        const existingProfile = estateProfiles.get(body.profile.id);
+        if (existingProfile && Number(existingProfile.syncVersion || 0) > Number(body.profile.syncVersion || 0)) { sendJson(res,409,{ok:false,error:'网页档案已更新，请先拉取最新版',profile:existingProfile}); return; }
+        estateProfiles.set(body.profile.id, body.profile);
+        saveEstateDataToDisk();
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      if (body.config) {
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+      sendJson(res, 400, { ok: false, error: '无效档案' });
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: e.message });
+    }
+    return;
+  }
+
+  // 6.1 Plugin pulls all dirty profiles updated on web (e.g. from games or console)
+  if (req.method === 'GET' && pathname === '/api/estate/sync/dirty') {
+    if(!globalSealConfig.estatePluginSecret||req.headers['x-estate-plugin-key']!==globalSealConfig.estatePluginSecret){sendJson(res,403,{ok:false,error:'无效联动凭证'});return;}
+    const dirtyList = [];
+    for (const [id, prof] of estateProfiles) {
+      if (prof._dirty) {
+        dirtyList.push(prof);
+      }
+    }
+    sendJson(res, 200, { ok: true, profiles: dirtyList,identities:estateEngine.shared().identities });
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/estate/sync/ack') {
+    if(!globalSealConfig.estatePluginSecret || req.headers['x-estate-plugin-key']!==globalSealConfig.estatePluginSecret){sendJson(res,403,{ok:false,error:'无效联动凭证'});return;}
+    try {
+      const body=await readJson(req);
+      if(!Array.isArray(body.versions))throw Error('无效确认数据');
+      for(const item of body.versions){const p=estateProfiles.get(item.id);if(p && p.syncVersion<=item.version)p._dirty=false;}
+      saveEstateDataToDisk();sendJson(res,200,{ok:true});
+    }catch(error){sendJson(res,400,{ok:false,error:error.message});}return;
+  }
+
+  // --- Platform & Multi-Room Concurrency APIs ---
+
+  // 7. Get full profile for Personal Dashboard Hub
+  if (req.method === 'GET' && pathname === '/api/profile/full') {
+    const sess = getSessionFromRequest(req);
+    if (!sess) {
+      sendJson(res, 401, { ok: false, error: '未登录或登录凭证已失效' });
+      return;
+    }
+    let profile = estateProfiles.get(sess.playerId);
+    if (!profile) {
+      profile = { id:sess.playerId,name:sess.playerName,coins:0,affection:0,stats:{} };
+      estateProfiles.set(sess.playerId,profile);
+    }
+    populateVeinsForProfile(profile);
+    sendJson(res, 200, { ok: true, profile });
+    return;
+  }
+
+  // 8. List active rooms
+  if (req.method === 'GET' && pathname === '/api/rooms') {
+    const gameType = parsedUrl.searchParams.get('game');
+    const rooms = Array.from(webRooms.values())
+      .filter(r => !gameType || r.gameType === gameType)
+      .map(r => ({
+        id: r.id,
+        title: r.title,
+        gameType: r.gameType,
+        gameMode: r.gameMode,
+        hostId: r.hostId,
+        hostName: r.hostName,
+        hasPassword: !!r.hasPassword,
+        entryFee: r.entryFee || 0,
+        maxPlayers: r.maxPlayers,
+        currentPlayers: (r.players || []).length,
+        spectatorsCount: (r.spectators || []).length,
+        turnTimeout: r.turnTimeout || 30,
+        status: r.status,
+        createdAt: r.createdAt
+      }));
+    sendJson(res, 200, { ok: true, rooms });
+    return;
+  }
+
+  // 9. Create a new room
+  if (req.method === 'POST' && pathname === '/api/room/create') {
+    try {
+      const body = await readJson(req);
+      const sess = getSessionFromRequest(req, body);
+      const hostId = sess ? sess.playerId : (body.hostId || 'player_' + Date.now().toString(36));
+      const hostName = sess ? sess.playerName : (body.hostName || '探险家');
+
+      let roomId = String(Math.floor(100000 + Math.random() * 900000));
+      while (webRooms.has(roomId)) {
+        roomId = String(Math.floor(100000 + Math.random() * 900000));
+      }
+
+      if (String(body.gameType || 'demon') === 'demon' && parseInt(body.maxPlayers, 10) > 4) throw new Error('该桌游最多支持4个席位');
+      if (String(body.gameType) === 'dmd' && parseInt(body.maxPlayers, 10) > 6) throw new Error('亡命神抽最多六个席位');
+      const hasPassword = !!body.password;
+      const room = {
+        id: roomId,
+        title: String(body.title || `${hostName}的对决房间`).trim(),
+        gameType: String(body.gameType || 'demon').trim(),
+        gameMode: String(body.gameMode || (body.gameType === 'bounty' ? 'pvpve' : '经典')).trim(),
+        hostId,
+        hostName,
+        hasPassword,
+        password: hasPassword ? String(body.password).trim() : '',
+        auctionAssistant: webGamesRouter.ENGINES.auction.engine.assistants.some(a => a.name === body.assistant) ? body.assistant : '加布里埃拉',
+        entryFee: ['auction','bounty'].includes(body.gameType) ? 0 : body.gameType === 'demon' ? Math.round(100 * (webGamesRouter.ENGINES.demon.engine.DEMON_MODES[body.gameMode]?.multiplier || 1)) : ['fishingCard','dmd','love','alchemy','tomb'].includes(body.gameType) ? 100 : Math.max(0, parseInt(body.entryFee, 10) || 0),
+        maxPlayers: body.gameType === 'bounty' ? 6 : body.gameType === 'love' ? 2 : ['fourKnife', 'fishingCard', 'alchemy', 'tomb'].includes(String(body.gameType || '').trim()) ? 4 : Math.max(2, Math.min(8, parseInt(body.maxPlayers, 10) || 2)),
+        players: [{
+          id: hostId,
+          authenticated: !!sess,
+          name: hostName,
+          hp: String(body.gameType || '').trim() === 'blackjack' ? 5 : 4,
+          maxHp: String(body.gameType || '').trim() === 'blackjack' ? 5 : 4,
+          isReady: true,
+          isBot: false,
+          items: []
+        }],
+        spectators: [],
+        turnTimeout: Math.max(15, Math.min(120, parseInt(body.turnTimeout, 10) || 30)),
+        turnTimerRemaining: Math.max(15, Math.min(120, parseInt(body.turnTimeout, 10) || 30)),
+        currentTurnPlayerId: hostId,
+        status: 'waiting',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        logs: [`房间 #${roomId} 已创建（模式：${body.gameMode || '经典'}）`]
+      };
+
+      // 建房后保持 waiting 等待状态，直到第2位玩家加入或房主召唤骰娘，再正式开局
+      webRooms.set(roomId, room);
+      sendJson(res, 200, { ok: true, room: webGamesRouter.publicRoom(room), bjState: undefined });
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: e.message });
+    }
+    return;
+  }
+
+  // 10. Join room
+  if (req.method === 'POST' && pathname === '/api/room/join') {
+    try {
+      const body = await readJson(req);
+      const sess = getSessionFromRequest(req, body);
+      const playerId = sess ? sess.playerId : (body.playerId || 'guest_' + Date.now().toString(36));
+      const playerName = sess ? sess.playerName : (body.playerName || '访客');
+
+      const room = webRooms.get(String(body.roomId));
+      if (!room) {
+        sendJson(res, 404, { ok: false, error: '房间不存在或已解散' });
+        return;
+      }
+
+      if (room.hasPassword && room.hostId !== playerId && room.password !== String(body.password || '').trim()) {
+        sendJson(res, 403, { ok: false, error: '房间密码错误' });
+        return;
+      }
+
+      const isSpectator = body.role === 'spectator';
+      if (!isSpectator) {
+        const alreadyIn = room.players.some(p => p.id === playerId);
+        if (!sess && room.players.some(p => p.id === playerId && p.authenticated)) { sendJson(res, 403, { ok:false, error:'请登录本人账号后加入' }); return; }
+        if (!alreadyIn && room.status !== 'waiting') { sendJson(res, 400, { ok: false, error: '对局已开始，请选择观战' }); return; }
+        if (!alreadyIn && room.gameType === 'bounty' && ((room.gameMode === 'solo' && room.players.filter(p=>!p.isBot).length >= 1) || (room.gameMode === 'duo' && room.players.filter(p=>!p.isBot).length >= 2))) { sendJson(res,400,{ok:false,error:'当前模式的真人席位已满'}); return; }
+        if (!alreadyIn && room.gameType === 'auction' && room.players.filter(p => !p.isBot).length >= 5) { sendJson(res, 400, { ok: false, error: '真人席位已满，必须保留三位Bot' }); return; }
+        if (!alreadyIn && room.players.length >= room.maxPlayers) {
+          sendJson(res, 400, { ok: false, error: '对决席位已满，可以作为观战者加入' });
+          return;
+        }
+        if (!alreadyIn) {
+          const initHp = room.gameType === 'blackjack' ? 5 : 4;
+          room.players.push({
+            id: playerId,
+            authenticated: !!sess,
+            name: playerName,
+            hp: initHp,
+            maxHp: initHp,
+            isReady: false,
+            isBot: false,
+            items: []
+          });
+          room.logs.push(`${playerName} 加入了牌桌（席位 ${room.players.length}/${room.maxPlayers}）`);
+          if (room.gameType === 'blackjack' && room.players.length >= 2) {
+            room.status = 'playing';
+            room.bjGame = blackjackEngine.createBlackjackGame({
+              p1Id: room.players[0].id,
+              p1Name: room.players[0].name,
+              p2Id: room.players[1].id,
+              p2Name: room.players[1].name,
+              isSingle: false,
+              entryFee: room.entryFee || 100,
+              affConfig: getAffectionConfig()
+            });
+            room.logs.push(`⚡ 挑战者【${room.players[1].name}】已就位！生化危机7 21点联机对决正式开局！`);
+          } else if (room.gameType === 'fourKnife' && room.players.length >= (room.maxPlayers || 4)) {
+            room.status = 'playing';
+            room.fkGame = fourknifeEngine.createFourKnifeGame({
+              id: room.id,
+              ownerId: room.hostId,
+              ownerName: room.hostName,
+              mode: 'pvp',
+              entryFee: room.entryFee || 100,
+              players: room.players,
+              affConfig: getAffectionConfig()
+            });
+            room.logs.push(`🔪 4位牌友已全部就位！民间四只刀对决正式发牌！`);
+          } else if (room.gameType === 'fourKnife') {
+            room.logs.push(`🔪 牌友【${playerName}】进入了房间（当前 ${room.players.length}/${room.maxPlayers || 4} 人，等待人员到齐或房主召唤人机补满）！`);
+          }
+        }
+      } else {
+        if (!room.spectators.some(s => s.id === playerId)) {
+          room.spectators.push({ id: playerId, name: playerName });
+          room.logs.push(`观众 ${playerName} 进入了观战席`);
+        }
+      }
+
+      room.updatedAt = Date.now();
+      let bjState = undefined;
+      if (room.gameType === 'blackjack' && room.bjGame) {
+        bjState = blackjackEngine.sanitizeForClient(room.bjGame, playerId);
+      }
+      let fkState = undefined;
+      if (room.gameType === 'fourKnife' && room.fkGame) {
+        fkState = fourknifeEngine.sanitizeForClient(room.fkGame, playerId);
+      }
+      sendJson(res, 200, { ok: true, room: webGamesRouter.publicRoom(room), bjState, fkState });
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: e.message });
+    }
+    return;
+  }
+
+  // 11. Get room state
+  if(req.method==='POST'&&['/api/room/leave','/api/room/close'].includes(pathname)){
+    try{
+      const body=await readJson(req);req.realtimeRoomId=String(body.roomId||'');
+      const result=require('./web_room_lifecycle').manage({rooms:webRooms,subject:req.webGameSubject,roomId:body.roomId,close:pathname.endsWith('/close')});
+      sendJson(res,200,result);
+    }catch(error){sendJson(res,error.status||400,{ok:false,error:error.message});}return;
+  }
+  if (req.method === 'GET' && pathname === '/api/room/state') {
+    const roomId = parsedUrl.searchParams.get('roomId');
+    const room = webRooms.get(String(roomId));
+    if (!room) {
+      sendJson(res, 404, { ok: false, error: '房间不存在' });
+      return;
+    }
+    const sess = getSessionFromRequest(req);
+    let observerId = sess ? sess.playerId : (parsedUrl.searchParams.get('playerId') || '');
+    if(!room.players.some(p=>p.id===observerId)&&!room.spectators.some(p=>p.id===observerId)){sendJson(res,403,{ok:false,error:'请先加入房间'});return;}
+    if (!sess && room.players.some(p => p.id === observerId && p.authenticated)) observerId = ''; 
+    let bjState = undefined;
+    if (room.gameType === 'blackjack' && room.bjGame) {
+      bjState = blackjackEngine.sanitizeForClient(room.bjGame, observerId);
+    }
+    let fkState = undefined;
+    if (room.gameType === 'fourKnife' && room.fkGame) {
+      fkState = fourknifeEngine.sanitizeForClient(room.fkGame, observerId);
+    }
+    const extraState = webGamesRouter.sanitizeRoomGame(room, observerId);
+    const extraView = Object.values(extraState)[0];
+    const safeRoom = webGamesRouter.publicRoom(room);
+    if (extraView) safeRoom.logs = extraView.logs || [];
+    sendJson(res, 200, { ok: true, room: safeRoom, bjState, fkState, ...extraState });
+    return;
+  }
+
+  function legacyGameRoom(game,key){return [...webRooms.values()].find(room=>room[key]===game);}
+  function applyBlackjackSettlementToProfiles(game){webGameEconomy.settleGame(game,'blackjack',legacyGameRoom(game,'bjGame'),estateProfiles,webGameSettlementRuntime);}
+  function applyFourKnifeSettlementToProfiles(game){webGameEconomy.settleGame(game,'fourKnife',legacyGameRoom(game,'fkGame'),estateProfiles,webGameSettlementRuntime);}
+
+  // 12. Submit room action (Integrated with Blackjack and Four-Knife Engines)
+  if (req.method === 'POST' && pathname === '/api/room/action') {
+    try {
+      const body = await readJson(req);
+      const room = webRooms.get(String(body.roomId));
+      if (!room) {
+        sendJson(res, 404, { ok: false, error: '房间不存在' });
+        return;
+      }
+      const sess = getSessionFromRequest(req, body);
+      const actorId = sess ? sess.playerId : (body.actorId || 'player_guest');
+      const actorName = sess ? sess.playerName : (body.actorName || '玩家');
+      if (!sess && room.players.some(p => p.id === actorId && p.authenticated)) { sendJson(res, 403, { ok:false, error:'请登录本人账号后行动' }); return; }
+      const action = String(body.action || 'action');
+      if(!room.players.some(p=>p.id===actorId&&!p.isBot)){sendJson(res,403,{ok:false,error:'仅本房间玩家可以行动'});return;}
+      if(['blackjack','fourKnife'].includes(room.gameType)&&room.status==='waiting'&&!['add_bot','fill_bots','start_game'].includes(action)){
+        sendJson(res,400,{ok:false,error:'请等待玩家到齐或由房主召唤机器人'});return;
+      }
+      if(['blackjack','fourKnife'].includes(room.gameType)&&['add_bot','fill_bots','start_game','restart'].includes(action)){
+        if(actorId!==room.hostId){sendJson(res,403,{ok:false,error:'仅房主可以开始或重开'});return;}
+        const live=room.gameType==='blackjack'?room.bjGame:room.fkGame;
+        if(live&&live.phase!=='finished'){sendJson(res,400,{ok:false,error:'当前对局尚未结束'});return;}
+      }
+
+
+      if (room.gameType === 'fourKnife') {
+        if (!room.fkGame) {
+          room.fkGame = fourknifeEngine.createFourKnifeGame({
+            id: room.id,
+            ownerId: room.hostId,
+            ownerName: room.hostName,
+            mode: 'pvp',
+            entryFee: room.entryFee || 100,
+            players: room.players,
+            affConfig: getAffectionConfig()
+          });
+        }
+        let game = room.fkGame;
+        if (action === 'add_bot' || action === 'fill_bots' || action === 'start_game') {
+          const maxP = room.maxPlayers || 4;
+          const pool = [getBotName(), '牌九老九', '贪玩海豹', '海豹九叔', '骰宝灵狐', '运财童子'];
+          let addedCount = 0;
+          while (room.players.length < maxP) {
+            const botIdx = room.players.filter(p => p.isBot).length + 1;
+            const botName = pool[botIdx - 1] || `AI牌友_${botIdx}`;
+            const botPlayer = { id: `bot_${botIdx}_${Date.now()}_${Math.floor(Math.random() * 1000)}`, name: botName, isReady: true, isBot: true };
+            room.players.push(botPlayer);
+            addedCount++;
+          }
+          room.status = 'playing';
+          room.fkGame = fourknifeEngine.createFourKnifeGame({
+            id: room.id,
+            ownerId: room.hostId,
+            ownerName: room.hostName,
+            mode: 'pvp',
+            entryFee: room.entryFee || 100,
+            players: room.players,
+            affConfig: getAffectionConfig()
+          });
+          game = room.fkGame;
+          if (addedCount > 0) {
+            room.logs.push(`🤖 房主已一键补齐 ${addedCount} 位AI牌友至 ${maxP} 人满席，四只刀牌局即刻开火！`);
+          } else {
+            room.logs.push(`⚔️ ${maxP} 位牌友全员就位，四只刀牌局即刻开火！`);
+          }
+        } else if (action === 'arrange') {
+          const resArr = fourknifeEngine.arrangeHand(game, actorId, body.f1, body.f2);
+          if (!resArr.ok) {
+            sendJson(res, 400, { ok: false, error: resArr.msg });
+            return;
+          }
+          applyFourKnifeSettlementToProfiles(game);
+        } else if (action === 'auto_arrange') {
+          const resArr = fourknifeEngine.arrangeHand(game, actorId, '智能');
+          if (!resArr.ok) {
+            sendJson(res, 400, { ok: false, error: resArr.msg });
+            return;
+          }
+          applyFourKnifeSettlementToProfiles(game);
+        } else if (['check', 'call', 'raise', 'allin', 'fold', '过牌', '跟注', '加注', '全押', '弃牌'].includes(action)) {
+          const resBet = fourknifeEngine.placeBet(game, actorId, action, body.amount);
+          if (!resBet.ok) {
+            sendJson(res, 400, { ok: false, error: resBet.msg });
+            return;
+          }
+          applyFourKnifeSettlementToProfiles(game);
+        } else if (action === 'bot_step') {
+          const resStep = fourknifeEngine.stepOneBot(game);
+          if (!resStep.ok) {
+            sendJson(res, 400, { ok: false, error: resStep.msg });
+            return;
+          }
+          applyFourKnifeSettlementToProfiles(game);
+        } else if (action === 'next_round') {
+          const next=fourknifeEngine.nextRound(game,actorId);
+          if(!next.ok){sendJson(res,400,{ok:false,error:next.msg});return;}
+        } else if (action === 'restart') {
+          room.fkGame = fourknifeEngine.createFourKnifeGame({
+            id: room.id,
+            ownerId: room.hostId,
+            ownerName: room.hostName,
+            mode: 'pvp',
+            entryFee: room.entryFee || 100,
+            players: room.players,
+            affConfig: getAffectionConfig()
+          });
+          game = room.fkGame;
+          room.logs.push(`🔄 牌局已重新洗牌发牌！`);
+        } else {
+          room.logs.push(`[${new Date().toLocaleTimeString()}] ${actorName}: 【${action}】`);
+        }
+
+        room.logs = game.logs.slice(-50);
+        room.updatedAt = Date.now();
+        webGameEconomy.syncRoomStatus(game,room);
+        const clientState = fourknifeEngine.sanitizeForClient(game, actorId);
+        sendJson(res, 200, { ok: true, fkState: clientState, logs: clientState.logs, room: webGamesRouter.publicRoom(room) });
+        return;
+      }
+
+      if (webGamesRouter.isSupported(room.gameType)) {
+        const result = webGamesRouter.handleRoomAction(
+          room, actorId, actorName, action, body,
+          getBotName, getAffectionConfig, estateProfiles, saveEstateDataToDisk
+        );
+        res.realtimeReplay=result.realtimeReplay;
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (room.gameType === 'blackjack') {
+        if (!room.bjGame) {
+          const p1 = room.players[0] || { id: actorId, name: actorName };
+          const p2 = room.players[1] || { id: 'bot_dice_girl', name: getBotName(), isBot: true };
+          room.bjGame = blackjackEngine.createBlackjackGame({
+            p1Id: p1.id,
+            p1Name: p1.name,
+            p2Id: p2.id,
+            p2Name: p2.name,
+            isSingle: !!p2.isBot,
+            entryFee: room.entryFee || 100,
+            affConfig: getAffectionConfig()
+          });
+        }
+        let game = room.bjGame;
+        if (game.p2 && game.p2.isBot) {
+          game.p2.name = getBotName();
+        }
+        const actor = game.p1.id === actorId ? game.p1 : (game.p2.id === actorId ? game.p2 : null);
+
+        if (action === 'add_bot') {
+          if (!room.players.some(p => p.isBot)) {
+            const currentBotName = getBotName();
+            const botPlayer = { id: 'bot_dice_girl', name: currentBotName, hp: 5, maxHp: 5, isReady: true, isBot: true, items: [] };
+            if (room.players.length === 1) room.players.push(botPlayer);
+            else room.players[1] = botPlayer;
+            room.status = 'playing';
+            room.bjGame = blackjackEngine.createBlackjackGame({
+              p1Id: room.players[0].id,
+              p1Name: room.players[0].name,
+              p2Id: 'bot_dice_girl',
+              p2Name: currentBotName,
+              isSingle: true,
+              entryFee: room.entryFee || 100,
+              affConfig: getAffectionConfig()
+            });
+            game = room.bjGame;
+            room.logs.push(`🤖 骰娘【${currentBotName}】已入座挑战席，牌局即刻开火！`);
+          }
+        } else if (action === 'draw' && actor) {
+          const dRes = blackjackEngine.drawCard(game, actor, 'normal');
+          if (dRes.ok) {
+            if (game.p2.isBot && actor === game.p1) blackjackEngine.checkBotDecision(game);
+            blackjackEngine.stepGame(game);
+            applyBlackjackSettlementToProfiles(game);
+          } else {
+            sendJson(res, 400, { ok: false, error: dRes.msg });
+            return;
+          }
+        } else if (action === 'stand' && actor) {
+          actor.stand = true;
+          game.logs.push(`${actor.name} 宣告停牌！`);
+          if (game.p2.isBot && actor === game.p1) {
+            blackjackEngine.checkBotDecision(game);
+          }
+          blackjackEngine.stepGame(game);
+          applyBlackjackSettlementToProfiles(game);
+        } else if (action === 'play_trump' && actor) {
+          const tName = String(body.trumpName || '');
+          const tRes = blackjackEngine.playTrump(game, actor, tName);
+          if (tRes.ok) {
+            // 王牌属于自由动作，绝不跳过玩家回合，也不触发 AI 决策
+            blackjackEngine.stepGame(game);
+            applyBlackjackSettlementToProfiles(game);
+          } else {
+            sendJson(res, 400, { ok: false, error: tRes.msg });
+            return;
+          }
+        } else if (action === 'next_round') {
+          if (game.phase === 'settled') {
+            blackjackEngine.initRound(game);
+          }
+        } else if (action === 'restart') {
+          room.bjGame = blackjackEngine.createBlackjackGame({
+            p1Id: room.players[0] ? room.players[0].id : actorId,
+            p1Name: room.players[0] ? room.players[0].name : actorName,
+            p2Id: room.players[1] ? room.players[1].id : 'bot_dice_girl',
+            p2Name: room.players[1] ? room.players[1].name : getBotName(),
+            isSingle: !room.players[1] || !!room.players[1].isBot,
+            entryFee: room.entryFee || 100,
+            affConfig: getAffectionConfig()
+          });
+          game = room.bjGame;
+          room.logs.push(`🔄 牌局已重新洗牌开局！`);
+        } else {
+          room.logs.push(`[${new Date().toLocaleTimeString()}] ${actorName}: 【${action}】`);
+        }
+
+        // 同步 logs
+        room.logs = game.logs.slice(-50);
+        room.updatedAt = Date.now();
+        webGameEconomy.syncRoomStatus(game,room);
+        const clientState = blackjackEngine.sanitizeForClient(game, actorId);
+        sendJson(res, 200, { ok: true, bjState: clientState, logs: clientState.logs, room: webGamesRouter.publicRoom(room) });
+        return;
+      }
+
+      room.logs.push(`[${new Date().toLocaleTimeString()}] ${actorName} 触发了操作：【${action}】`);
+      if (room.logs.length > 50) room.logs = room.logs.slice(-50);
+      room.updatedAt = Date.now();
+
+      sendJson(res, 200, { ok: true, logs: room.logs, room: webGamesRouter.publicRoom(room) });
+    } catch (e) {
+      sendJson(res, 400, { ok: false, error: e.message });
+    }
+    return;
+  }
+
+  // 12.1 Dedicated Single-Player Blackjack Endpoints
+  if (req.method === 'GET' && pathname === '/api/blackjack/single/state') {
+    const sess = getSessionFromRequest(req);
+    const pId = sess ? sess.playerId : (parsedUrl.searchParams.get('playerId') || 'guest_single');
+    const pName = sess ? sess.playerName : (parsedUrl.searchParams.get('playerName') || '探险家');
+    const game = blackjackEngine.getOrCreateSingleGame(pId, pName, getBotName(), getAffectionConfig());
+    if (game.p2 && game.p2.isBot) game.p2.name = getBotName();
+    const clientState = blackjackEngine.sanitizeForClient(game, pId);
+    sendJson(res, 200, { ok: true, state: clientState });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/blackjack/single/action') {
+    try {
+      const body = await readJson(req);
+      const sess = getSessionFromRequest(req, body);
+      const pId = sess ? sess.playerId : (body.playerId || 'guest_single');
+      const pName = sess ? sess.playerName : (body.playerName || '探险家');
+      const action = String(body.action || '');
+
+      let game = blackjackEngine.getOrCreateSingleGame(pId, pName, getBotName(), getAffectionConfig());
+      if (game.p2 && game.p2.isBot) game.p2.name = getBotName();
+      if (action === 'restart') {
+        game = blackjackEngine.createBlackjackGame({ p1Id: pId, p1Name: pName, p2Name: getBotName(), isSingle: true, entryFee: 100, affConfig: getAffectionConfig() });
+        blackjackEngine.singlePlayerGames.set(pId, game);
+      } else if (action === 'draw') {
+        const resDraw = blackjackEngine.drawCard(game, game.p1, 'normal');
+        if (!resDraw.ok) {
+          sendJson(res, 400, { ok: false, error: resDraw.msg });
+          return;
+        }
+        blackjackEngine.checkBotDecision(game);
+        blackjackEngine.stepGame(game);
+        applyBlackjackSettlementToProfiles(game);
+      } else if (action === 'stand') {
+        game.p1.stand = true;
+        game.logs.push(`${game.p1.name} 宣告停牌 (点数: ${game.p1.hand.reduce((a,b)=>a+b,0)})`);
+        blackjackEngine.checkBotDecision(game);
+        blackjackEngine.stepGame(game);
+        applyBlackjackSettlementToProfiles(game);
+      } else if (action === 'play_trump') {
+        const tName = String(body.trumpName || '');
+        const resTrump = blackjackEngine.playTrump(game, game.p1, tName);
+        if (!resTrump.ok) {
+          sendJson(res, 400, { ok: false, error: resTrump.msg });
+          return;
+        }
+        // 王牌属于自由动作，绝不跳过玩家回合，也不触发 AI 决策
+        blackjackEngine.stepGame(game);
+        applyBlackjackSettlementToProfiles(game);
+      } else if (action === 'next_round') {
+        if (game.phase === 'settled') {
+          blackjackEngine.initRound(game);
+        }
+      }
+
+      const clientState = blackjackEngine.sanitizeForClient(game, pId);
+      sendJson(res, 200, { ok: true, state: clientState });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  // 12.2 Dedicated Single-Player Four-Knife Endpoints
+  if (req.method === 'GET' && pathname === '/api/fourknife/single/state') {
+    const sess = getSessionFromRequest(req);
+    const pId = sess ? sess.playerId : (parsedUrl.searchParams.get('playerId') || 'guest_single');
+    const pName = sess ? sess.playerName : (parsedUrl.searchParams.get('playerName') || '探险家');
+    const botNames = [getBotName(), '牌九老九', '贪玩海豹'];
+    const game = fourknifeEngine.getOrCreateSingleGame(pId, pName, botNames, getAffectionConfig());
+    const clientState = fourknifeEngine.sanitizeForClient(game, pId);
+    sendJson(res, 200, { ok: true, state: clientState });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/fourknife/single/action') {
+    try {
+      const body = await readJson(req);
+      const sess = getSessionFromRequest(req, body);
+      const pId = sess ? sess.playerId : (body.playerId || 'guest_single');
+      const pName = sess ? sess.playerName : (body.playerName || '探险家');
+      const action = String(body.action || '');
+      const botNames = [getBotName(), '牌九老九', '贪玩海豹'];
+
+      let game = fourknifeEngine.getOrCreateSingleGame(pId, pName, botNames, getAffectionConfig());
+      if (action === 'restart') {
+        game = fourknifeEngine.createFourKnifeGame({
+          ownerId: pId,
+          ownerName: pName,
+          mode: 'pve',
+          entryFee: 100,
+          stepBots: true,
+          botNames,
+          affConfig: getAffectionConfig()
+        });
+        fourknifeEngine.singleFourKnifeGames.set(pId, game);
+      } else if (action === 'bot_step') {
+        const resStep = fourknifeEngine.stepOneBot(game);
+        if (!resStep.ok) {
+          sendJson(res, 400, { ok: false, error: resStep.msg });
+          return;
+        }
+        applyFourKnifeSettlementToProfiles(game);
+      } else if (action === 'arrange') {
+        const resArr = fourknifeEngine.arrangeHand(game, pId, body.f1, body.f2);
+        if (!resArr.ok) {
+          sendJson(res, 400, { ok: false, error: resArr.msg });
+          return;
+        }
+        applyFourKnifeSettlementToProfiles(game);
+      } else if (action === 'auto_arrange') {
+        const resArr = fourknifeEngine.arrangeHand(game, pId, '智能');
+        if (!resArr.ok) {
+          sendJson(res, 400, { ok: false, error: resArr.msg });
+          return;
+        }
+        applyFourKnifeSettlementToProfiles(game);
+      } else if (['check', 'call', 'raise', 'allin', 'fold', '过牌', '跟注', '加注', '全押', '弃牌'].includes(action)) {
+        const resBet = fourknifeEngine.placeBet(game, pId, action, body.amount);
+        if (!resBet.ok) {
+          sendJson(res, 400, { ok: false, error: resBet.msg });
+          return;
+        }
+        applyFourKnifeSettlementToProfiles(game);
+      } else if (action === 'next_round') {
+        const resNr = fourknifeEngine.nextRound(game, pId);
+        if (!resNr.ok) {
+          sendJson(res, 400, { ok: false, error: resNr.msg });
+          return;
+        }
+      }
+
+      const clientState = fourknifeEngine.sanitizeForClient(game, pId);
+      sendJson(res, 200, { ok: true, state: clientState });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+
+  if(await require('./bounty_lobby').handle(req,res,pathname,parsedUrl,readJson,getSessionFromRequest,estateProfiles,webRooms,saveEstateDataToDisk,sendJson))return;
+  // 12.3 Generic Single-Player Endpoints for 8 Web Games (Demon, FishingCard, Auction, DMD, Love, Alchemy, Tomb, Bounty)
+  const handledWebGame = await webGamesRouter.handleSingle(
+    req, res, pathname, parsedUrl, readJson,
+    getSessionFromRequest, getBotName, getAffectionConfig,
+    sendJson, estateProfiles, saveEstateDataToDisk
+  );
+  if (handledWebGame) return;
+
+  // Existing image endpoints
   const imageMatch = req.method === 'GET' ? /^\/api\/image\/([a-f0-9]{24})(?:\?.*)?$/.exec(req.url) : null;
   if (imageMatch) {
     pruneRenderedImages();
     const entry = renderedImages.get(imageMatch[1]);
     if (!entry) sendJson(res, 404, { ok: false, error: 'image expired or not found' });
     else sendImage(res, entry.buffer, entry.mime || 'image/png');
+    return;
+  }
+  if (req.method === 'POST' && pathname === '/api/render/web') {
+    try {
+      const start=performance.now(),view=await readJson(req),result=await webRenderDelivery.get(view);
+      res.setHeader('X-Render-Cache',result.cache);
+      res.setHeader('Server-Timing',`render;dur=${(performance.now()-start).toFixed(1)}`);
+      if(result.sourceBytes)res.setHeader('X-Render-Source-Bytes',String(result.sourceBytes));
+      sendImage(res,result.buffer,result.mime);
+    }catch(error){sendJson(res,error.message==='request too large'?413:400,{ok:false,error:error.message});}
     return;
   }
   if (req.method === 'POST' && req.url === '/api/render') {
@@ -4693,13 +13486,56 @@ const server = http.createServer(async (req, res) => {
       const buffer = isBuffer ? rendered : rendered.buffer;
       const mime = isBuffer ? 'image/png' : (rendered.mime || 'image/png');
       const id = storeRenderedImage(buffer, mime);
-      sendJson(res, 200, { ok: true, mime, url: `/api/image/${id}`, expiresIn: Math.floor(RENDER_TTL_MS / 1000) });
+      const base64 = buffer.toString('base64');
+      sendJson(res, 200, { ok: true, mime, url: `/api/image/${id}`, base64, expiresIn: Math.floor(RENDER_TTL_MS / 1000) });
     } catch (error) {
-      sendJson(res, error.message === 'request too large' ? 413 : 400, { ok: false, error: error.message });
+      console.error('[Renderer API Error]', error);
+      const status = error.message === 'request too large' ? 413 : (error.message === 'invalid json' ? 400 : 500);
+      sendJson(res, status, { ok: false, error: error.message || String(error) });
     }
     return;
   }
   sendJson(res, 404, { ok: false, error: 'not found' });
+}
+const legacyReplayHttp=require('./legacy_bot_replay_http').withLegacyBotReplay({handle:handleHttpRequest,select:req=>{
+  const route=new URL(req.url,'http://localhost').pathname,actorId=req.webGameSubject?.playerId;
+  if(!actorId)return null;
+  if(route==='/api/room/action'){
+    const room=webRooms.get(String(req.webGameBody?.roomId));
+    if(!room||!['blackjack','fourKnife'].includes(room.gameType)||!room.players.some(p=>p.id===actorId&&!p.isBot))return null;
+    return {actorId,gameType:room.gameType,game:room.gameType==='blackjack'?room.bjGame:room.fkGame,
+      engine:room.gameType==='blackjack'?blackjackEngine:fourknifeEngine,
+      viewers:[...room.players,...(room.spectators||[])].filter(p=>!p.isBot).map(p=>p.id)};
+  }
+  const name=req.webGameSubject.playerName||'探险家';
+  if(route==='/api/blackjack/single/action')return {actorId,gameType:'blackjack',engine:blackjackEngine,
+    game:blackjackEngine.getOrCreateSingleGame(actorId,name,getBotName(),getAffectionConfig())};
+  if(route==='/api/fourknife/single/action')return {actorId,gameType:'fourKnife',engine:fourknifeEngine,
+    game:fourknifeEngine.getOrCreateSingleGame(actorId,name,[getBotName(),'牌九老九','贪玩海豹'],getAffectionConfig())};
+  return null;
+}});
+const webGameHttp=require('./web_game_http').createWebGameHttp({engine:estateEngine,scope:webGameSaveScope,handle:legacyReplayHttp,
+  after:()=>webGameEconomy.reconcile(webRooms,estateProfiles,webGameSettlementRuntime),send:sendJson,
+  roomState:(id,viewer)=>{
+    const room=webRooms.get(id);if(!room||!room.players.some(p=>p.id===viewer)&&!room.spectators.some(p=>p.id===viewer))return null;
+    const extra=webGamesRouter.sanitizeRoomGame(room,viewer),safe=webGamesRouter.publicRoom(room),view=Object.values(extra)[0];if(view)safe.logs=view.logs||[];
+    return {ok:true,room:safe,...extra,...(room.bjGame?{bjState:blackjackEngine.sanitizeForClient(room.bjGame,viewer)}:{}),...(room.fkGame?{fkState:fourknifeEngine.sanitizeForClient(room.fkGame,viewer)}:{})};
+  }
+});
+const server = http.createServer(async (req, res) => {
+  try{await webGuestIdentity.prepareGameIdentity(req,{guests:webGuests,getSession:getSessionFromRequest,readJson});}
+  catch(error){sendJson(res,error.status||400,{ok:false,error:error.message});return;}
+  res.once('finish',()=>{
+    if(req.method!=='POST'||res.statusCode>=400)return;
+    const route=new URL(req.url,'http://localhost').pathname,data=res.estateEventPayload;
+    if(route.startsWith('/api/room/')) {
+      realtimeEvents.publish('lobby').catch(error=>console.warn('[WS lobby]',error.message));
+      const id=data?.room?.id || req.realtimeRoomId;if(id)realtimeEvents.publish('room:'+id,res.realtimeReplay||{}).catch(error=>console.warn('[WS room]',error.message));
+    }
+  });
+  if(await webGameHttp(req,res))return;
+  await handleHttpRequest(req,res);
+
 });
 
 if (require.main === module) {
@@ -4708,7 +13544,1121 @@ if (require.main === module) {
   });
 }
 
+
+// ==================== 证券/外汇/股市 场景渲染 ====================
+function drawSparkline(ctx, x, y, width, height, points, color = '#2de296') {
+  if (!points || points.length < 2) return;
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const range = max - min || 1;
+
+  ctx.save();
+  ctx.beginPath();
+  points.forEach((val, idx) => {
+    const px = x + (idx / (points.length - 1)) * width;
+    const py = y + height - ((val - min) / range) * height;
+    if (idx === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  });
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.lineTo(x + width, y + height);
+  ctx.lineTo(x, y + height);
+  ctx.closePath();
+  ctx.fillStyle = color === '#2de296' ? 'rgba(45, 226, 150, 0.12)' : 'rgba(239, 68, 68, 0.12)';
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawExchangeHeader(ctx, title, subtitle, accent = '#38bdf8') {
+  roundedRect(ctx, 40, 24, 1120, 76, 8);
+  ctx.fillStyle = '#111827';
+  ctx.fill();
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '700 22px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(title, 64, 58);
+
+  ctx.fillStyle = accent;
+  ctx.font = '600 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+  ctx.fillText(subtitle, 64, 82);
+}
+
+function drawExchangeScene(ctx, view, accent = '#38bdf8') {
+  const scene = view.exchangeScene || {};
+  const mode = scene.mode || 'home';
+
+  // Base backdrop
+  ctx.fillStyle = '#0b0f19';
+  ctx.fillRect(0, 0, 1200, 900);
+
+  if (mode === 'home') {
+    drawExchangeHeader(ctx, '🏛️ 骰娘虚拟证券交易所 · 大盘总览', '30秒极速Tick | 宏观奇闻与黑天鹅波动引擎 | 纯虚拟数据', accent);
+
+    // News Marquee
+    roundedRect(ctx, 40, 112, 1120, 38, 6);
+    ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+    ctx.fill();
+    ctx.fillStyle = '#facc15';
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    const newsText = (scene.recentNews && scene.recentNews[0]) ? scene.recentNews[0].text : '全宇宙各大主权央行与财阀做市商已完成首轮流动性注资！';
+    ctx.fillText('⚡ 突发快讯：' + newsText, 56, 136);
+
+    // 4 Hot Cards (Left, 2x2)
+    const picks = [
+      { tag: '🔥 今日妖王', data: scene.hotPicks ? scene.hotPicks.monster : null, fallback: '赛博微电 (6001)', price: '88.50 币', chg: '+38.2%', col: '#2de296', pts: [70, 75, 80, 78, 88.5] },
+      { tag: '📈 机构潜伏', data: scene.hotPicks ? scene.hotPicks.institutional : null, fallback: '密大制药 (6011)', price: '68.40 币', chg: '+4.1%', col: '#2de296', pts: [65, 66, 67, 68, 68.4] },
+      { tag: '⚡ 即将 IPO', data: scene.hotPicks ? scene.hotPicks.upcomingIpo : null, fallback: '折叠快递 (8801)', price: '12.00 币', chg: '申购中', col: '#facc15', pts: [12, 12, 12, 12, 12] },
+      { tag: '⚠️ 悬崖之花', data: scene.hotPicks ? scene.hotPicks.cliffFlower : null, fallback: '*ST 飞船 (6091)', price: '1.15 币', chg: '-42.0%', col: '#ef4444', pts: [2.5, 2.0, 1.6, 1.3, 1.15] }
+    ];
+
+    picks.forEach((c, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const x = 40 + col * 340;
+      const y = 162 + row * 160;
+      roundedRect(ctx, x, y, 320, 142, 8);
+      ctx.fillStyle = '#1e293b';
+      ctx.fill();
+      ctx.strokeStyle = c.col;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = c.col;
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(c.tag, x + 16, y + 26);
+
+      const name = c.data ? c.data.name + ' (' + c.data.code + ')' : c.fallback;
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(name, x + 16, y + 52);
+
+      const price = c.data ? c.data.price + ' 币' : c.price;
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('现价: ' + price, x + 16, y + 78);
+
+      const chg = c.data ? (c.data.sector === 'IPO' ? '申购中' : (c.data.changePercent >= 0 ? '+' : '') + c.data.changePercent + '%') : c.chg;
+      ctx.fillStyle = c.col;
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(chg, x + 16, y + 104);
+
+      const pts = c.data && c.data.sparkline && c.data.sparkline.length > 1 ? c.data.sparkline : c.pts;
+      drawSparkline(ctx, x + 180, y + 45, 120, 65, pts, c.col);
+    });
+
+    // Right Top: FX Movers
+    roundedRect(ctx, 740, 162, 420, 302, 8);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('📊 外汇异动龙虎榜 (26大货币对)', 760, 192);
+
+    const movers = (scene.topGainers && scene.topGainers.length)
+      ? scene.topGainers.slice(0, 3).map(p => ({ code: p.code, name: p.name, price: p.currentPrice, chg: '+' + p.changePercent + '%', up: true }))
+          .concat((scene.topLosers || []).slice(0, 2).map(p => ({ code: p.code, name: p.name, price: p.currentPrice, chg: p.changePercent + '%', up: false })))
+      : [
+          { code: 'MUC/ARK', name: '密大元/阿卡姆券', price: '1.2540', chg: '+5.2%', up: true },
+          { code: 'TER/NEO', name: '泰拉星镑/新东京日元', price: '154.20', chg: '+3.8%', up: true },
+          { code: 'DOP/MUC', name: '快乐巴胺/密大元', price: '0.0102', chg: '-18.4%', up: false }
+        ];
+
+    movers.forEach((m, idx) => {
+      const my = 224 + idx * 44;
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(m.code + '  ' + m.name, 760, my);
+
+      ctx.fillStyle = m.up ? '#2de296' : '#ef4444';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(m.price + ' (' + m.chg + ')', 1030, my);
+    });
+
+    // Bottom HUD: Player Financials & Kurumi Sanity Monitor
+    roundedRect(ctx, 40, 480, 1120, 375, 10);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.strokeStyle = '#6366f1';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const sanity = scene.sanity || { bpm: 62, status: '【心平气和】', emoji: '☕', desc: '双手离开键盘，正在细细品尝一杯红茶。' };
+    const sanityBorder = sanity.bpm >= 140 ? '#ef4444' : (sanity.bpm >= 100 ? '#facc15' : '#2de296');
+    roundedRect(ctx, 60, 502, 1080, 72, 8);
+    ctx.fillStyle = sanity.bpm >= 140 ? 'rgba(239, 68, 68, 0.15)' : 'rgba(30, 41, 59, 0.6)';
+    ctx.fill();
+    ctx.strokeStyle = sanityBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('🩺 交易员久留美心电图: ' + sanity.bpm + ' bpm  ' + sanity.emoji + ' ' + sanity.status, 85, 534);
+
+    ctx.fillStyle = sanity.bpm >= 140 ? '#fca5a5' : '#94a3b8';
+    ctx.font = '500 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('“' + sanity.desc + '”', 85, 558);
+
+    const stats = [
+      { label: '可用现金', val: (scene.coins || 0) + ' 币', color: '#f3c969' },
+      { label: '穿仓赤字负债', val: (scene.debt ? '-' + scene.debt + ' 币 (冻结中)' : '0 币 (征信良好)'), color: scene.debt ? '#ef4444' : '#2de296' },
+      { label: '在手合约持仓', val: (scene.positionsCount || 0) + ' 笔', color: '#38bdf8' },
+      { label: '交易所状态', val: '正常连续交易', color: '#2de296' },
+      { label: '风控警戒线', val: '30% 强平 / 穿仓追偿', color: '#f87171' }
+    ];
+
+    stats.forEach((s, idx) => {
+      const sx = 65 + idx * 218;
+      const sy = 590;
+      roundedRect(ctx, sx, sy, 204, 75, 6);
+      ctx.fillStyle = '#1f2937';
+      ctx.fill();
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(s.label, sx + 14, sy + 28);
+
+      ctx.fillStyle = s.color;
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(s.val, sx + 14, sy + 54);
+    });
+
+    // Quick Command Guidance Table
+    roundedRect(ctx, 60, 680, 1080, 120, 6);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('⚡ 快速操作指南（可点击下方按钮一键填充，或直接发送指令）', 80, 706);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '500 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('• 开立外汇：.证券 开仓 <货币对> <做多/做空> <杠杆倍数> <保证金>  （例：.证券 开仓 MUC/ARK 做多 10 1000）', 80, 732);
+    ctx.fillText('• 止盈止损：.证券 平仓 全部  或  .证券 平仓 <持仓编号>', 80, 754);
+    ctx.fillText('• 股票买卖：.证券 买入 <股票代码> <股数>  |  .证券 卖出 <股票代码> <股数>  |  .证券 打新 <代码> <金额>', 80, 776);
+
+    ctx.fillStyle = '#64748b';
+    ctx.font = '500 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('💡 输入「.证券 外汇 1」翻页查阅26大货币对  |  输入「.证券 股市 1」查阅全股票池  |  输入「.证券 教程」阅读新手风控指南', 64, 835);
+    return;
+  }
+
+  if (mode === 'fx_list') {
+    const page = scene.page || 1;
+    const total = scene.totalPages || 4;
+    drawExchangeHeader(ctx, `💱 虚拟外汇市场 · 26大货币对 (第 ${page}/${total} 页)`, '支持1x~10000x杠杆多空双向交易 | 30秒Tick极速刷新', accent);
+
+    const pairs = scene.pairs || [];
+    pairs.forEach((p, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const x = 50 + col * 555;
+      const y = 120 + row * 165;
+
+      roundedRect(ctx, x, y, 540, 150, 8);
+      ctx.fillStyle = '#1e293b';
+      ctx.fill();
+      const isUp = (p.changePercent || 0) >= 0;
+      ctx.strokeStyle = isUp ? 'rgba(45, 226, 150, 0.4)' : 'rgba(239, 68, 68, 0.4)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(p.code + '  ' + p.name, x + 20, y + 34);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('点差: ' + p.spread + '  |  掉期息: ' + ((p.swap || 0) * 100).toFixed(3) + '%/tick', x + 20, y + 60);
+
+      ctx.fillStyle = isUp ? '#2de296' : '#ef4444';
+      ctx.font = '700 24px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(String(p.currentPrice), x + 20, y + 98);
+
+      roundedRect(ctx, x + 20, y + 112, 100, 24, 4);
+      ctx.fillStyle = isUp ? 'rgba(45, 226, 150, 0.2)' : 'rgba(239, 68, 68, 0.2)';
+      ctx.fill();
+
+      ctx.fillStyle = isUp ? '#2de296' : '#ef4444';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText((isUp ? '+' : '') + (p.changePercent || 0) + '%', x + 30, y + 128);
+
+      if (p.sparkline && p.sparkline.length > 1) {
+        drawSparkline(ctx, x + 340, y + 45, 170, 75, p.sparkline, isUp ? '#2de296' : '#ef4444');
+      }
+    });
+
+    roundedRect(ctx, 40, 810, 1120, 55, 6);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`◀ 第 ${page} / ${total} 页 ▶   输入「.证券 外汇 ${page < total ? page + 1 : 1}」翻页，或点击下方按钮快捷操作`, 64, 843);
+    return;
+  }
+
+  if (mode === 'stock_list') {
+    const page = scene.page || 1;
+    const total = scene.totalPages || 4;
+    drawExchangeHeader(ctx, `📈 虚拟股票大盘 · 行业精选 (第 ${page}/${total} 页)`, '30~50只动态股票 | 支持现货买卖、IPO申购与*ST破产退市', accent);
+
+    const stocks = scene.stocks || [];
+    stocks.forEach((s, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      const x = 50 + col * 370;
+      const y = 115 + row * 220;
+
+      roundedRect(ctx, x, y, 355, 205, 8);
+      ctx.fillStyle = '#1e293b';
+      ctx.fill();
+      const isUp = (s.changePercent || 0) >= 0;
+      ctx.strokeStyle = s.isST ? '#ef4444' : (s.sector === 'IPO' ? '#facc15' : '#475569');
+      ctx.lineWidth = s.isST || s.sector === 'IPO' ? 1.5 : 1;
+      ctx.stroke();
+
+      // Sector tag
+      roundedRect(ctx, x + 16, y + 16, 56, 22, 4);
+      ctx.fillStyle = s.isST ? 'rgba(239, 68, 68, 0.25)' : (s.sector === 'IPO' ? 'rgba(250, 204, 21, 0.25)' : 'rgba(56, 189, 248, 0.2)');
+      ctx.fill();
+      ctx.fillStyle = s.isST ? '#ef4444' : (s.sector === 'IPO' ? '#facc15' : '#38bdf8');
+      ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(s.sector, x + 24, y + 31);
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(s.name + ' (' + s.code + ')', x + 82, y + 32);
+
+      ctx.fillStyle = isUp ? '#2de296' : '#ef4444';
+      ctx.font = '700 22px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(s.price.toFixed(2) + ' 币', x + 16, y + 70);
+
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText((isUp ? '+' : '') + (s.changePercent || 0) + '%', x + 16, y + 94);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('市盈率: ' + (s.pe || 0) + '  |  每股收益: ' + (s.eps || 0), x + 16, y + 120);
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = '500 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      const desc = (s.desc || '').slice(0, 18);
+      ctx.fillText(desc + (s.desc && s.desc.length > 18 ? '...' : ''), x + 16, y + 142);
+
+      if (s.sparkline && s.sparkline.length > 1) {
+        drawSparkline(ctx, x + 200, y + 60, 135, 75, s.sparkline, isUp ? '#2de296' : '#ef4444');
+      }
+
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '600 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`.证券 买入 ${s.code} 100`, x + 16, y + 185);
+    });
+
+    roundedRect(ctx, 40, 810, 1120, 55, 6);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`◀ 第 ${page} / ${total} 页 ▶   输入「.证券 股市 ${page < total ? page + 1 : 1}」翻页，输入「.证券 买入 <代码> <股数>」下单交易`, 64, 843);
+    return;
+  }
+
+  if (mode === 'currency_card') {
+    const c = scene.currency || {};
+    drawExchangeHeader(ctx, `🏛️ 虚拟货币档案 · ${c.name} (${c.code})`, `${c.issuer} | 评级: ${c.rating}`, accent);
+
+    roundedRect(ctx, 50, 120, 1100, 680, 10);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Emblem box
+    roundedRect(ctx, 80, 150, 150, 150, 10);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '700 48px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(c.code ? c.code.slice(0, 3) : 'FX', 105, 240);
+
+    // Meta details
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 26px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(c.name + ' (' + (c.enName || '') + ')', 260, 190);
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('【' + (c.tag || '主权外汇') + '】  发行机构: ' + (c.issuer || '未知央行'), 260, 225);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '500 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('信用评级: ' + (c.rating || 'A') + '    基准年化利率: ' + (((c.baseInterestRate || 0) * 100).toFixed(1)) + '%', 260, 260);
+    ctx.fillText('波动评级: ' + '★'.repeat(c.volatilityRating || 3) + '☆'.repeat(5 - (c.volatilityRating || 3)), 260, 288);
+
+    // Anchor reserve box
+    roundedRect(ctx, 80, 330, 1040, 90, 8);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = '#facc15';
+    ctx.stroke();
+
+    ctx.fillStyle = '#facc15';
+    ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('🛡️ 资产价值锚定物 (Anchor Reserves):', 105, 362);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '500 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(c.anchor || '全星系综合信贷担保', 105, 395);
+
+    // Lore Description box
+    roundedRect(ctx, 80, 445, 1040, 260, 8);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.stroke();
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('📖 世界观设定背景与实操特征 (Lore & Market Dynamics):', 105, 480);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '500 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    const lines = [];
+    let cur = '';
+    const desc = c.desc || '';
+    for (let i = 0; i < desc.length; i++) {
+      cur += desc[i];
+      if (cur.length >= 38) {
+        lines.push(cur);
+        cur = '';
+      }
+    }
+    if (cur) lines.push(cur);
+
+    lines.forEach((l, idx) => {
+      ctx.fillText(l, 105, 520 + idx * 30);
+    });
+
+    ctx.fillStyle = '#64748b';
+    ctx.font = '500 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('💡 输入「.证券 开仓 <包含此币的货币对> 做多/做空 10 1000」直接开立合约', 80, 830);
+    return;
+  }
+
+  if (mode === 'position_hud') {
+    drawExchangeHeader(ctx, `💼 交易员驾驶舱 · ${scene.name || '玩家'} 的持仓资产`, '维持保证金监控 | 实时多空浮盈浮亏 | 穿仓风控', accent);
+
+    const sanity = scene.sanity || { bpm: 62, status: '【心平气和】', emoji: '☕', desc: '双手离开键盘，正在细细品尝一杯红茶。' };
+    roundedRect(ctx, 40, 115, 1120, 80, 8);
+    ctx.fillStyle = sanity.bpm >= 140 ? 'rgba(239, 68, 68, 0.18)' : 'rgba(30, 41, 59, 0.7)';
+    ctx.fill();
+    ctx.strokeStyle = sanity.bpm >= 140 ? '#ef4444' : '#38bdf8';
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 20px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`🩺 久留美心电图: ${sanity.bpm} bpm  ${sanity.emoji} ${sanity.status}`, 65, 150);
+
+    ctx.fillStyle = sanity.bpm >= 140 ? '#fca5a5' : '#94a3b8';
+    ctx.font = '500 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('“' + sanity.desc + '”', 65, 175);
+
+    // Positions table
+    roundedRect(ctx, 40, 210, 1120, 580, 10);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.stroke();
+
+    ctx.fillStyle = '#38bdf8';
+    const liquidatedList = scene.liquidatedList || [];
+    const positions = scene.positions || [];
+
+    if (liquidatedList.length > 0) {
+      ctx.fillStyle = '#ef4444';
+      ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`【🚨 强平处决记录 · 保证金耗尽 / 穿仓赤字 (${liquidatedList.length}笔)】`, 60, 240);
+
+      liquidatedList.slice(0, 6).forEach((pos, idx) => {
+        const py = 265 + idx * 75;
+        roundedRect(ctx, 60, py, 1080, 65, 6);
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.12)';
+        ctx.fill();
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        const isDeficit = (pos.equity < 0) || (pos.deficit && pos.deficit > 0);
+        const defAmount = pos.deficit || Math.abs(pos.equity || 0);
+
+        ctx.fillStyle = '#fca5a5';
+        ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`${isDeficit ? '💀 穿仓违约' : '💥 强制斩仓'}  ${pos.pair}  ${pos.direction === 'long' ? '🟢 做多' : '🔴 做空'} (${pos.leverage || 10}x)`, 80, py + 28);
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '500 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`保证金: ${pos.margin} 币 | 开仓价: ${pos.openPrice} | 处决清算价: ${pos.currentPrice || pos.openPrice}`, 80, py + 50);
+
+        if (pos.sparkline && pos.sparkline.length > 1) {
+          drawSparkline(ctx, 550, py + 12, 260, 42, pos.sparkline, '#ef4444');
+        }
+
+        ctx.fillStyle = '#ef4444';
+        ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(isDeficit ? `穿仓 -${defAmount} 币` : `净值 ${pos.equity || 0} 币`, 850, py + 34);
+
+        ctx.fillStyle = '#f87171';
+        ctx.font = '600 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(isDeficit ? '已转入个人真实负债' : '维持保证金跌破30%强平', 850, py + 52);
+      });
+    } else if (!positions.length) {
+      ctx.fillStyle = '#64748b';
+      ctx.font = '500 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('暂无任何活动外汇持仓，点击下方按钮或发送「.证券 开仓」建立新仓位。', 60, 285);
+      ctx.fillText('若持有股票资产，请发送「.股票 持仓」查看专属股票走势折线图与盈亏看板。', 60, 315);
+    } else {
+      positions.slice(0, 6).forEach((pos, idx) => {
+        const py = 265 + idx * 75;
+        roundedRect(ctx, 60, py, 1080, 65, 6);
+        ctx.fillStyle = '#1e293b';
+        ctx.fill();
+        const pnl = pos.pnl != null ? pos.pnl : (pos.unrealizedPnl || 0);
+        const pnlUp = pnl >= 0;
+        const pair = pos.pair || pos.symbol || '';
+        const direction = pos.direction || pos.side || 'long';
+        ctx.strokeStyle = pnlUp ? 'rgba(45, 226, 150, 0.4)' : 'rgba(239, 68, 68, 0.4)';
+        ctx.stroke();
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`#${pos.id}  ${pair}  ${direction === 'long' ? '🟢 做多' : '🔴 做空'} (${pos.leverage || 10}x)`, 80, py + 28);
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '500 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const chg = pos.changePercent != null ? ` (${pos.changePercent >= 0 ? '+' : ''}${pos.changePercent}%)` : '';
+        ctx.fillText(`保证金: ${pos.margin} 币 | 开仓价: ${pos.openPrice} | 现价: ${pos.currentPrice || pos.openPrice}${chg}`, 80, py + 50);
+
+        if (pos.sparkline && pos.sparkline.length > 1) {
+          drawSparkline(ctx, 550, py + 12, 260, 42, pos.sparkline, pnlUp ? '#2de296' : '#ef4444');
+        }
+
+        ctx.fillStyle = pnlUp ? '#2de296' : '#ef4444';
+        ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const pnlSign = pnlUp ? '+' : '-';
+        ctx.fillText(`${pnlSign}${Math.abs(pnl).toLocaleString('en-US')} 币`, 850, py + 34);
+
+        const mlVal = pos.marginLevel != null ? (typeof pos.marginLevel === 'number' ? `${pos.marginLevel}%` : String(pos.marginLevel)) : '100%';
+        const mlNum = parseFloat(mlVal) || 100;
+        ctx.fillStyle = mlNum <= 50 ? '#ef4444' : (mlNum <= 80 ? '#facc15' : '#2de296');
+        ctx.font = '600 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`维持率: ${mlVal}`, 850, py + 52);
+      });
+    }
+
+    roundedRect(ctx, 40, 810, 1120, 55, 6);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('💡 输入「.证券 平仓 全部」一键逃生平仓  |  输入「.股票 持仓」查看股票持仓折线图  |  输入「.证券 还款」偿还穿仓赤字', 64, 843);
+    return;
+  }
+
+  if (mode === 'stock_holdings') {
+    const totalMarketValue = scene.totalMarketValue != null ? scene.totalMarketValue : (scene.summary?.totalMarketVal ?? scene.summary?.totalMarketValue ?? 0);
+    const totalCost = scene.totalCost != null ? scene.totalCost : (scene.summary?.totalCost ?? 0);
+    const totalPnL = scene.totalPnL != null ? scene.totalPnL : (scene.summary?.totalPnL ?? scene.summary?.totalPnl ?? 0);
+    let totalPnLPercent = scene.totalPnLPercent != null ? scene.totalPnLPercent : (scene.summary?.totalPnLPercent ?? scene.summary?.pnlRate ?? 0);
+    if (typeof totalPnLPercent === 'string') totalPnLPercent = totalPnLPercent.replace(/^[+-]/, '').replace('%', '');
+    const coins = scene.coins != null ? scene.coins : (scene.summary?.balance ?? scene.user?.coins ?? 0);
+    const isTotalUp = Number(totalPnL) >= 0;
+    const pnlColor = isTotalUp ? '#2de296' : '#ef4444';
+    const pnlSign = isTotalUp ? '+' : '-';
+    const userName = scene.name || scene.user?.name || '玩家';
+
+    drawExchangeHeader(ctx, `💼 股票持仓驾驶舱 · ${userName} 的股票资产`, '现货股票投资组合 | 走势折线图 | 均价成本与实时盈亏监控', accent);
+
+    // 4 Top Metric Cards (y: 115, height: 85)
+    const metrics = [
+      { label: '总持股市值', val: `${Number(totalMarketValue).toLocaleString('en-US')} 币`, col: '#38bdf8' },
+      { label: '累计持仓成本', val: `${Number(totalCost).toLocaleString('en-US')} 币`, col: '#facc15' },
+      { label: '浮动盈亏总计', val: `${pnlSign}${Math.abs(Number(totalPnL)).toLocaleString('en-US')} 币 (${pnlSign}${Math.abs(Number(totalPnLPercent))}%)`, col: pnlColor },
+      { label: '可用现金余额', val: `${Number(coins).toLocaleString('en-US')} 币`, col: '#2de296' }
+    ];
+
+    metrics.forEach((m, idx) => {
+      const mx = 40 + idx * 285;
+      roundedRect(ctx, mx, 115, 265, 85, 8);
+      ctx.fillStyle = '#111827';
+      ctx.fill();
+      ctx.strokeStyle = idx === 2 ? pnlColor : '#334155';
+      ctx.lineWidth = idx === 2 ? 1.5 : 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(m.label, mx + 18, 142);
+
+      ctx.fillStyle = m.col;
+      ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(m.val, mx + 18, 175);
+    });
+
+    // Holdings list container (y: 215, height: 580)
+    roundedRect(ctx, 40, 215, 1120, 580, 10);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const holdings = scene.holdings || [];
+    if (!holdings.length) {
+      // Empty state
+      ctx.fillStyle = '#64748b';
+      ctx.font = '700 22px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('📭 当前未持有任何股票头寸', 430, 420);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('发送「.股票」查看大盘股票池，发送「.股票 买入 <代码> <股数>」开始建仓交易', 320, 465);
+      ctx.fillText('或发送「.股票 申购 <代码> <金额>」参与即将上市的新股IPO摇号', 360, 498);
+    } else {
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`📊 持仓股票明细 (${holdings.length}只标的) · 走势折线图与浮动盈亏`, 65, 245);
+
+      const maxItems = 5;
+      holdings.slice(0, maxItems).forEach((h, idx) => {
+        const hy = 260 + idx * 98;
+        const currentPrice = Number(h.currentPrice || 0);
+        const avgCost = Number(h.avgCost || 0);
+        const shares = Number(h.shares || 0);
+        const marketVal = h.marketVal != null ? Number(h.marketVal) : Math.floor(currentPrice * shares);
+        const floatPnL = h.floatPnL != null ? Number(h.floatPnL) : (h.pnl != null ? Number(h.pnl) : marketVal - Math.floor(avgCost * shares));
+        let floatPnLPercent = h.floatPnLPercent != null ? h.floatPnLPercent : (h.pnlRate != null ? h.pnlRate : (avgCost > 0 ? (((currentPrice - avgCost) / avgCost) * 100).toFixed(2) : '0.00'));
+        if (typeof floatPnLPercent === 'string') floatPnLPercent = floatPnLPercent.replace(/^[+-]/, '').replace('%', '');
+
+        const hUp = floatPnL >= 0;
+        const hColor = hUp ? '#2de296' : '#ef4444';
+        const hSign = hUp ? '+' : '-';
+        const chgUp = (h.changePercent || 0) >= 0;
+        const chgColor = chgUp ? '#2de296' : '#ef4444';
+
+        roundedRect(ctx, 60, hy, 1080, 90, 8);
+        ctx.fillStyle = '#1e293b';
+        ctx.fill();
+        ctx.strokeStyle = h.isST ? '#ef4444' : (hUp ? 'rgba(45, 226, 150, 0.35)' : 'rgba(239, 68, 68, 0.35)');
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        // 1. Left: Sector badge & Stock Name & Code
+        roundedRect(ctx, 76, hy + 16, 50, 22, 4);
+        ctx.fillStyle = h.isST ? 'rgba(239, 68, 68, 0.25)' : 'rgba(56, 189, 248, 0.2)';
+        ctx.fill();
+        ctx.fillStyle = h.isST ? '#ef4444' : '#38bdf8';
+        ctx.font = '700 11px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(h.sector || '主板', 84, hy + 31);
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`${h.name} (${h.code})`, 136, hy + 33);
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '500 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`现价: ${currentPrice.toFixed(2)} 币`, 76, hy + 62);
+
+        ctx.fillStyle = chgColor;
+        ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`(${chgUp ? '+' : ''}${h.changePercent}%)`, 185, hy + 62);
+
+        // 2. Center-Left: Holding Shares, Avg Cost & Total Market Value
+        ctx.fillStyle = '#cbd5e1';
+        ctx.font = '600 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`持仓: ${shares.toLocaleString('en-US')} 股`, 280, hy + 33);
+
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '500 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`成本: ${avgCost.toFixed(2)} 币`, 280, hy + 60);
+        ctx.fillText(`市值: ${marketVal.toLocaleString('en-US')} 币`, 390, hy + 60);
+
+        // 3. Center: Sparkline Trend Line Chart (折线图)
+        if (h.sparkline && h.sparkline.length > 1) {
+          drawSparkline(ctx, 530, hy + 18, 270, 56, h.sparkline, chgColor);
+
+          ctx.fillStyle = '#64748b';
+          ctx.font = '500 10px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+          ctx.fillText('走势折线图 (近20Tick)', 530, hy + 13);
+        }
+
+        // 4. Right: Floating PnL & Action hint
+        ctx.fillStyle = hColor;
+        ctx.font = '700 20px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        const absPnL = Math.abs(Number(floatPnL));
+        const absPnLRate = Math.abs(Number(floatPnLPercent));
+        ctx.fillText(`${hSign}${absPnL.toLocaleString('en-US')} 币`, 825, hy + 38);
+
+        ctx.font = '600 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`(${hSign}${absPnLRate}%)`, 825, hy + 62);
+
+        // Action button badge on right edge
+        roundedRect(ctx, 975, hy + 26, 140, 38, 6);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.15)';
+        ctx.fill();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = '#38bdf8';
+        ctx.font = '700 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+        ctx.fillText(`.股票 卖出 ${h.code}`, 988, hy + 50);
+      });
+    }
+
+    // Bottom command bar
+    roundedRect(ctx, 40, 810, 1120, 55, 6);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('💡 输入「.股票 卖出 <代码> <股数>」卖出变现  |  输入「.股票 买入 <代码> <股数>」买入建仓  |  输入「.股票」查看大盘', 64, 843);
+    return;
+  }
+
+  if (mode === 'tutorial') {
+    const ch = scene.chapter || 1;
+    drawExchangeHeader(ctx, `📖 韭菜自救全书 · 第 ${ch}/4 章`, '全网最具现实教育意义的金融实战科普', accent);
+
+    roundedRect(ctx, 50, 120, 1100, 680, 10);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const titles = [
+      '第一章：《FX外汇速成：如何用1000块撬动宇宙》',
+      '第二章：《魔鬼的翅膀：杠杆机制与久留美式爆仓》',
+      '第三章：《血色处决：跳空穿仓、真实负债与好感暴跌》',
+      '第四章：《股市淘金术：IPO打新暴富与*ST退市废纸》'
+    ];
+
+    ctx.fillStyle = '#facc15';
+    ctx.font = '700 22px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(titles[ch - 1] || titles[0], 80, 165);
+
+    const contents = [
+      [
+        '• 什么是双向博弈？不仅看涨能赚钱，看跌同样能赚钱！做多(Long)在汇率上涨时获利，做空(Short)在汇率暴跌时大赚！',
+        '• 基础货币与报价货币：以 MUC/ARK 为例，MUC是基础货币，ARK是计价货币。买入表示用ARK换取MUC。',
+        '• 点差（Spread）：买入价(Ask)与卖出价(Bid)之间的极小差额，这是做市商撮合收取的正常交易成本。',
+        '• 掉期利息（Swap）：持有高息货币（如年化18.5%的海珀元），每30秒Tick系统自动发放利息收益！'
+      ],
+      [
+        '• 杠杆放大镜：1,000 保证金挂 100 倍杠杆 = 实际在市场上操作价值 100,000 币的巨额合约！',
+        '• 顺风顺水：行情顺向波动 1%，你的本金直接翻倍（+100%收益率）！',
+        '• 致命死扛：行情反向波动 1%，你的全部保证金瞬间烧光！',
+        '• 维持保证金率：低于 80% 心律失常胃痛；跌破 30% 触发系统无情市价强平！',
+        '• 严禁赌徒倍投摊平：亏损时加仓摊平只会让下一次微小震荡彻底毁灭所有头寸。'
+      ],
+      [
+        '• 什么是跳空穿仓？当发生突发黑天鹅大事件时，汇率断崖式跳水，强平线直接被跳过！',
+        '• 真实负债入账：穿仓产生的赤字负债绝不免除，直接记入个人档案负数！',
+        '• 好感度毁灭性扣除：按穿仓金额的 5% 严厉重扣好感，触发骰娘绝情断交冷酷台词！',
+        '• 借款信用锁死：只要有穿仓负债未清偿，立即冻结借款额度，禁止借一分钱！',
+        '• 实业强制抵扣：在庄园卖菜、在工业流水线卖出的货款，优先扣押强制抵偿交易所负债！'
+      ],
+      [
+        '• 现货股票 vs 外汇合约：股票属于资产所有权，无爆仓归零风险，适合中长线潜伏。',
+        '• 抢购打新（IPO）：关注首页【⚡ 即将IPO】新股，申购冻资摇号，开盘首日最高可翻300%！',
+        '• 警惕 *ST 死亡地雷：连续巨额亏损的公司会被戴帽 *ST，若无重组自救，将直接摘牌退市清算！',
+        '• 破产清偿残值：退市股票直接作废，持股按微薄清偿残值结算，谨防踩雷变成废纸！'
+      ]
+    ];
+
+    const currentLines = contents[ch - 1] || contents[0];
+    currentLines.forEach((l, idx) => {
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '500 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(l, 80, 225 + idx * 80);
+    });
+
+    roundedRect(ctx, 40, 810, 1120, 55, 6);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`◀ 第 ${ch} / 4 章 ▶   输入「.证券 教程 ${ch < 4 ? ch + 1 : 1}」翻篇学习，敬畏市场，理性投资！`, 64, 843);
+    return;
+  }
+
+  if (mode === 'stock_card') {
+    const s = scene.stock || {};
+    const holding = scene.holding || null;
+    const isUp = (s.changePercent || 0) >= 0;
+    const chgCol = isUp ? '#2de296' : '#ef4444';
+    drawExchangeHeader(ctx, `📈 个股研报 · ${s.name || '上市公司'} (${s.code || ''})`, `所属板块: ${s.sector || '主板'} | 评级: ${s.isST ? '退市风险警示' : (s.sector === 'IPO' ? '新股申购' : '机构增持')}`, accent);
+
+    // Left card: Quote & Fundamentals
+    roundedRect(ctx, 40, 115, 420, 680, 10);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.strokeStyle = s.isST ? '#ef4444' : (s.sector === 'IPO' ? '#facc15' : '#38bdf8');
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Sector tag
+    roundedRect(ctx, 65, 140, 70, 26, 4);
+    ctx.fillStyle = s.isST ? 'rgba(239, 68, 68, 0.25)' : (s.sector === 'IPO' ? 'rgba(250, 204, 21, 0.25)' : 'rgba(56, 189, 248, 0.2)');
+    ctx.fill();
+    ctx.fillStyle = s.isST ? '#ef4444' : (s.sector === 'IPO' ? '#facc15' : '#38bdf8');
+    ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(s.sector || '主板', 75, 158);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 24px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(s.name || '', 150, 160);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`代码: ${s.code || ''}`, 65, 200);
+
+    ctx.fillStyle = chgCol;
+    ctx.font = '700 36px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText((s.price ? s.price.toFixed(2) : '0.00') + ' 币', 65, 255);
+
+    ctx.font = '700 18px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText((isUp ? '+' : '') + (s.changePercent || 0) + '%', 65, 290);
+
+    // Fundamentals Box
+    roundedRect(ctx, 65, 320, 370, 180, 8);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = '#334155';
+    ctx.stroke();
+
+    const fundamentals = [
+      { label: '市盈率 (P/E)', val: s.pe ? s.pe.toFixed(1) : '--' },
+      { label: '每股收益 (EPS)', val: s.eps ? s.eps.toFixed(2) + ' 币' : '--' },
+      { label: '发行价 / 锚定价', val: (s.issuePrice ? s.issuePrice.toFixed(2) : s.price ? s.price.toFixed(2) : '--') + ' 币' },
+      { label: '板块热度评级', val: s.isST ? '⚠️ 极高风险' : '★ ★ ★ ★ ☆' }
+    ];
+
+    fundamentals.forEach((item, idx) => {
+      const fy = 350 + idx * 38;
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(item.label, 85, fy);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(item.val, 300, fy);
+    });
+
+    if (s.sparkline && s.sparkline.length > 1) {
+      drawSparkline(ctx, 65, 520, 370, 120, s.sparkline, chgCol);
+    }
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '600 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`⚡ 快捷指令: .证券 买入 ${s.code || '6001'} 100`, 65, 760);
+
+    // Right card: Player Holding & Corporate Profile
+    roundedRect(ctx, 480, 115, 680, 680, 10);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.stroke();
+
+    // Sub-card 1: Player Position Status
+    roundedRect(ctx, 505, 140, 630, 140, 8);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = holding && holding.shares > 0 ? '#6366f1' : '#334155';
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('💼 我的持股现状 (Player Portfolio)', 525, 170);
+
+    if (holding && holding.shares > 0) {
+      const currentVal = Math.floor(holding.shares * (s.price || 0));
+      const costVal = Math.floor(holding.shares * (holding.avgCost || 0));
+      const floatPnL = currentVal - costVal;
+      const floatPnLPercent = costVal > 0 ? ((floatPnL / costVal) * 100).toFixed(2) : 0;
+      const pUp = floatPnL >= 0;
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`持仓数量: ${holding.shares} 股   |   持仓均价: ${holding.avgCost} 币/股`, 525, 205);
+      ctx.fillText(`持仓市值: ${currentVal} 币   |   投资成本: ${costVal} 币`, 525, 230);
+
+      ctx.fillStyle = pUp ? '#2de296' : '#ef4444';
+      ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`浮动盈亏: ${pUp ? '+' : ''}${floatPnL} 币 (${pUp ? '+' : ''}${floatPnLPercent}%)`, 525, 258);
+    } else {
+      ctx.fillStyle = '#64748b';
+      ctx.font = '500 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText('当前未持有该股票头寸。发送「.证券 买入 ' + (s.code || '6001') + ' <股数>」建仓。', 525, 215);
+    }
+
+    // Sub-card 2: Corporate Dossier & Lore
+    roundedRect(ctx, 505, 305, 630, 465, 8);
+    ctx.fillStyle = '#1e293b';
+    ctx.fill();
+    ctx.strokeStyle = '#334155';
+    ctx.stroke();
+
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('🏢 企业主营业务与基本面研报 (Corporate Dossier)', 525, 335);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '500 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    const sDesc = s.desc || '全星系高科技重工企业，具备先进的工业研发能力与稳定的现金流。';
+    const dLines = wrapLine(ctx, sDesc, 590);
+    dLines.slice(0, 6).forEach((line, i) => {
+      ctx.fillText(line, 525, 370 + i * 26);
+    });
+
+    // Risk Warning box
+    roundedRect(ctx, 525, 540, 590, 120, 6);
+    ctx.fillStyle = s.isST ? 'rgba(239, 68, 68, 0.15)' : 'rgba(30, 41, 59, 0.8)';
+    ctx.fill();
+    ctx.strokeStyle = s.isST ? '#ef4444' : '#64748b';
+    ctx.stroke();
+
+    ctx.fillStyle = s.isST ? '#ef4444' : '#facc15';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(s.isST ? '🚨 *ST 退市清算风险警示' : '💡 交易所投资风控提示', 545, 570);
+
+    ctx.fillStyle = s.isST ? '#fca5a5' : '#94a3b8';
+    ctx.font = '500 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    const riskText = s.isST
+      ? '该股票已被冠以 *ST 警示！若无法通过资产重组实现盈利，将直接触发摘牌退市清算，持股市值将面临全额归零风险！'
+      : '股票现货交易采用全额保证金机制，无强制平仓穿仓风险，适合中长线潜伏。入市有风险，投资需谨慎。';
+    const rLines = wrapLine(ctx, riskText, 550);
+    rLines.slice(0, 3).forEach((line, i) => {
+      ctx.fillText(line, 545, 600 + i * 22);
+    });
+
+    ctx.fillStyle = '#64748b';
+    ctx.font = '500 12px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('💡 输入「.证券 卖出 ' + (s.code || '6001') + ' <股数>」卖出变现  |  输入「.证券 股市」返回股票大盘', 525, 730);
+
+    // Bottom Bar
+    roundedRect(ctx, 40, 810, 1120, 55, 6);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText('💡 输入「.证券 买入 ' + (s.code || '6001') + ' 100」建仓  |  输入「.证券 卖出 ' + (s.code || '6001') + ' 全部」变现  |  输入「.证券 持仓」查看资产', 64, 843);
+    return;
+  }
+
+  if (mode === 'trade_result') {
+    const tType = scene.tradeType || 'fx_close';
+    const isLiquidation = tType === 'fx_liquidation';
+    const isDeficit = isLiquidation && ((scene.totalDeficit || 0) > 0 || scene.isDeficit);
+    const evalData = scene.evaluation || (isLiquidation
+      ? { badge: isDeficit ? '💀【绝情穿仓·倾家荡产】' : '💥【强制平仓·血本无归】', rating: isDeficit ? '💀' : 'E', comment: '持仓保证金跌破风控底线，系统强制平仓结算。' }
+      : { badge: '✨【落袋为安】', rating: 'A', comment: '交易已顺利执行完成。' });
+    const isWin = isLiquidation ? false : (tType === 'stock_buy' ? true : (tType === 'stock_sell' ? (scene.realizedPnL || 0) >= 0 : (scene.totalRealized || 0) >= 0));
+    const heroColor = tType === 'stock_buy' ? '#38bdf8' : (isWin ? '#2de296' : '#ef4444');
+
+    drawExchangeHeader(ctx, view.title || '交易战报 · 最终战果结算', view.subtitle || '操盘评价与收益核算', heroColor);
+
+    // Top Evaluation Hero Banner
+    roundedRect(ctx, 40, 115, 1120, 95, 10);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.strokeStyle = heroColor;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Rating Badge (Top Right)
+    roundedRect(ctx, 1025, 125, 110, 75, 8);
+    ctx.fillStyle = isWin ? 'rgba(45, 226, 150, 0.15)' : 'rgba(239, 68, 68, 0.15)';
+    ctx.fill();
+    ctx.strokeStyle = heroColor;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    const ratingText = String(evalData.rating || (isDeficit ? '💀' : (isWin ? 'A' : 'E')));
+    ctx.fillStyle = heroColor;
+    ctx.font = ratingText.length > 2 ? '900 20px "Segoe UI Emoji", "Microsoft YaHei", sans-serif' : '900 32px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(ratingText, 1080, ratingText.length > 2 ? 168 : 172);
+    ctx.textAlign = 'left';
+
+    // Badge Title & Commentary
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 24px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(evalData.badge || '✨ 交易战报', 65, 150);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '500 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`“${evalData.comment}”`, 65, 182);
+
+    // 3 Metric Cards (y: 222 ~ 316)
+    let card1 = { label: '初始投入', val: '0 币', col: '#38bdf8' };
+    let card2 = { label: '结清返还', val: '0 币', col: '#facc15' };
+    let card3 = { label: '实现战果', val: '0 币', col: heroColor };
+
+    const fmt = (n) => Number(n || 0).toLocaleString('en-US');
+
+    if (tType === 'fx_close') {
+      const pnlSign = (scene.totalRealized || 0) >= 0 ? '+' : '';
+      card1 = { label: '投入保证金', val: fmt(scene.totalMargin) + ' 币', col: '#38bdf8' };
+      card2 = { label: '结清本息返还', val: fmt(scene.totalReturned) + ' 币', col: '#facc15' };
+      card3 = { label: '最终战果 (净盈亏)', val: `${pnlSign}${fmt(scene.totalRealized)} 币 (${pnlSign}${scene.roiPercent || 0}%)`, col: heroColor };
+    } else if (tType === 'fx_liquidation') {
+      card1 = { label: '爆仓保证金', val: fmt(scene.totalMargin) + ' 币', col: '#38bdf8' };
+      card2 = { label: isDeficit ? '结清残值 (穿仓归零)' : '结清残存返还', val: fmt(scene.totalReturned || 0) + ' 币', col: isDeficit ? '#94a3b8' : '#facc15' };
+      card3 = {
+        label: isDeficit ? '💀 跳空穿仓赤字' : '💥 强制平仓净亏',
+        val: isDeficit ? `-${fmt(scene.totalDeficit)} 币 (-${scene.roiPercent || 100}%)` : `-${fmt(Math.abs(scene.totalLoss || scene.totalRealized || scene.totalMargin || 0))} 币 (-${scene.roiPercent || 100}%)`,
+        col: '#ef4444'
+      };
+    } else if (tType === 'stock_sell') {
+      const pnlSign = (scene.realizedPnL || 0) >= 0 ? '+' : '';
+      card1 = { label: '初始持仓成本', val: fmt(scene.costBasis) + ' 币', col: '#38bdf8' };
+      card2 = { label: '变现入账现金', val: fmt(scene.totalProceeds) + ' 币', col: '#facc15' };
+      card3 = { label: '最终战果 (净盈亏)', val: `${pnlSign}${fmt(scene.realizedPnL)} 币 (${pnlSign}${scene.pnlPercent || 0}%)`, col: heroColor };
+    } else if (tType === 'stock_buy') {
+      card1 = { label: '成交单价', val: (scene.stock ? scene.stock.price : 0) + ' 币/股', col: '#38bdf8' };
+      card2 = { label: '建仓总耗资', val: fmt(scene.totalCost) + ' 币', col: '#facc15' };
+      card3 = { label: '摊薄后新均价', val: (scene.newAvgCost || 0) + ' 币/股', col: '#2de296' };
+    }
+
+    [card1, card2, card3].forEach((c, idx) => {
+      const cx = 40 + idx * 385;
+      roundedRect(ctx, cx, 222, 350, 94, 8);
+      ctx.fillStyle = '#111827';
+      ctx.fill();
+      ctx.strokeStyle = idx === 2 && isLiquidation ? '#ef4444' : '#334155';
+      ctx.lineWidth = idx === 2 && isLiquidation ? 1.5 : 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '600 13px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(c.label, cx + 20, 250);
+
+      ctx.fillStyle = c.col;
+      ctx.font = '700 22px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(c.val, cx + 20, 290);
+    });
+
+    // Detail Ledger Container (y: 328 ~ 796, height: 468)
+    roundedRect(ctx, 40, 328, 1120, 468, 10);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.strokeStyle = isLiquidation ? (isDeficit ? 'rgba(239, 68, 68, 0.45)' : '#475569') : '#475569';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = isLiquidation ? '#f87171' : '#38bdf8';
+    ctx.font = '700 16px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    ctx.fillText(isLiquidation ? '🚨 强平处决与损失明细 (Liquidation & Deficit Dossier)' : '📋 战果核算与执行明细 (Execution & Settlement Dossier)', 65, 358);
+
+    const lines = view.lines || [];
+    lines.forEach((l, idx) => {
+      const ly = 376 + idx * 66;
+      roundedRect(ctx, 65, ly, 1070, 54, 6);
+      ctx.fillStyle = '#1e293b';
+      ctx.fill();
+      ctx.strokeStyle = isLiquidation
+        ? (idx === 2 ? 'rgba(239, 68, 68, 0.7)' : (idx === 3 ? 'rgba(250, 204, 21, 0.4)' : '#334155'))
+        : '#334155';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '600 15px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+      ctx.fillText(l, 85, ly + 33);
+    });
+
+    // Bottom Bar
+    roundedRect(ctx, 40, 810, 1120, 55, 6);
+    ctx.fillStyle = '#111827';
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 14px "Segoe UI Emoji", "Microsoft YaHei", sans-serif';
+    const bottomHint = isLiquidation
+      ? '💡 输入「.证券 还款」偿还穿仓赤字  |  输入「.证券 教程 3」查看穿仓风控与负债机制  |  输入「.证券」返回大厅'
+      : '💡 输入「.证券 持仓」查阅在手资产  |  输入「.证券 股市」查阅股票行情  |  输入「.证券」返回交易大厅';
+    ctx.fillText(bottomHint, 64, 843);
+    return;
+  }
+}
+
+const realtimeEvents=require('./realtime_events').createRealtime({server,
+  authenticate:token=>getSessionFromRequest({url:'/api/realtime',headers:{'x-session-token':token}})||webGuests.verify(token),
+  authorize:(subject,topic)=>{
+    if(topic==='lobby')return true;
+    if(topic==='estate')return !!subject && !subject.guest && estateProfiles.has(subject.playerId);
+    if(!subject || !topic.startsWith('room:'))return false;
+    const room=webRooms.get(topic.slice(5));
+    return !!room && (room.players.some(p=>p.id===subject.playerId) || room.spectators.some(p=>p.id===subject.playerId));
+  },
+  read:(subject,topic,event)=>{
+    if(topic==='estate'){
+      const own=event.id===subject.playerId,replay=estateEngine.replayFor(subject.playerId,event),related=own||replay.length;
+      return {...estateEngine.inspect(subject.playerId),event:{domain:related?event.domain||null:null,actorId:related?event.id:null,requestId:own?event.requestId:null,replay}};
+    }
+    if(topic==='lobby')return {ok:true,rooms:[...webRooms.values()].map(room=>({id:room.id,title:room.title,gameType:room.gameType,gameMode:room.gameMode,hostId:room.hostId,hostName:room.hostName,hasPassword:!!room.hasPassword,entryFee:room.entryFee||0,maxPlayers:room.maxPlayers,currentPlayers:room.players.length,spectatorsCount:room.spectators.length,turnTimeout:room.turnTimeout||30,status:room.status,createdAt:room.createdAt}))};
+    const room=webRooms.get(topic.slice(5));if(!room)return {ok:false,error:'房间已关闭'};
+    const id=subject.playerId,extra=webGamesRouter.sanitizeRoomGame(room,id),safe=webGamesRouter.publicRoom(room);
+    const view=Object.values(extra)[0];if(view)safe.logs=view.logs || [];
+    return {ok:true,room:safe,...extra,event:{actorId:event.actorId,gameType:event.gameType,replay:event.byViewer?.[id]||[]},...(room.bjGame?{bjState:blackjackEngine.sanitizeForClient(room.bjGame,id)}:{}),...(room.fkGame?{fkState:fourknifeEngine.sanitizeForClient(room.fkGame,id)}:{})};
+  },
+  execute:(subject,msg)=>{
+    if(subject.guest)throw Error('游客只能参与练习房间，请登录后操作账户');
+    if(['external','qqGame','account'].includes(msg.domain))throw Error('外部结算仅允许可信插件调用');
+    return estateEngine.run(subject.playerId,msg.domain,msg.args,{requestId:msg.requestId});
+  }
+});
+estateEngine.subscribe(event=>{
+  if(event.domain==='recovery')for(const [token,session] of estateSessions)if(estateEngine.identityStatus(session.playerId)||(Number(session.identityEpoch)||0)!==estateEngine.sessionEpoch(session.playerId)){estateSessions.delete(token);realtimeEvents.revoke(token);}
+  for(const owner of event.revokedOwners||[])for(const [token,session] of estateSessions)if(session.playerId===owner){estateSessions.delete(token);realtimeEvents.revoke(token);}
+  for(const migration of event.migrations||[]){
+    for(const [token,session] of estateSessions)if([migration.sourceId,migration.targetId].includes(session.playerId)){estateSessions.delete(token);realtimeEvents.revoke(token);}
+    for(const [name,ticket] of estateTickets)if([migration.sourceId,migration.targetId].includes(ticket.playerId))estateTickets.delete(name);
+  }
+  if(event.migrations?.length)saveEstateSessionsToDisk();
+  realtimeEvents.publish('estate',event).catch(error=>console.warn('[WS estate]',error.message));
+  const changedRooms=[...new Set([...(event.renamedRooms||[]),...(event.restoredRooms||[])])];
+  if(changedRooms.length){realtimeEvents.publish('lobby').catch(error=>console.warn('[WS lobby]',error.message));for(const roomId of changedRooms)realtimeEvents.publish('room:'+roomId,{}).catch(error=>console.warn('[WS room sync]',error.message));}
+});
+// Advance the original production/rental rules even when HTTP polling is idle.
+// A tick also publishes changing public prices and countdowns as deltas.
+let realtimeTickBusy=false;
+const realtimeClockTimer=setInterval(async()=>{
+  if(realtimeTickBusy)return;
+  const viewers=realtimeEvents.subjects('estate');if(!viewers.length)return;
+  realtimeTickBusy=true;
+  try{for(const viewer of viewers)await estateEngine.run(viewer.playerId,null,[],{silentEvents:true});await realtimeEvents.publish('estate',{clock:true});}
+  catch(error){console.warn('[WS clock]',error.message);}
+  finally{realtimeTickBusy=false;}
+},5000);
+realtimeClockTimer.unref();server.on('close',()=>{clearInterval(realtimeClockTimer);clearInterval(estateFinanceTimer);});
 module.exports = {
+  webGuests,webRooms,webGameStore,
   renderView,
   normalizeView,
   normalizeFishingCardTable,
@@ -4718,5 +14668,29 @@ module.exports = {
   drawSlotSymbol,
   drawSlotFrame,
   renderSlotGif,
+  normalizeCthulhudleScene,
+  drawCthulhudleScene,
+  drawEstateHubScene,
+  drawFarmScene,
+  drawRanchScene,
+  drawEstateScene,
+  drawMarketScene,
+  drawSecurityScene,
+  drawSeedStoreScene,
+  drawCubStoreScene,
+  drawBuildingStoreScene,
+  drawStealRadarScene,
+  drawWarehouseScene,
+  drawIndustryWarehouseScene,
+  normalizeHelpScene,
+  drawHelpScene,
+  drawIndustryPreviewFrame,
+  renderIndustryPreviewGif,
+  estateEngine, realtimeEvents,
+  estateTickets,
+  estateSessions,
+  estateProfiles,
+  executeEstateAction,
+  drawExchangeScene,
   server
 };

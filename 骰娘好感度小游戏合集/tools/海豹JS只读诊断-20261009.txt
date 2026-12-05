@@ -1,0 +1,74 @@
+// Paste into SealDice's backend JavaScript console, NOT browser DevTools.
+// Read only: no QQ messages, no new jobs, no storage/configuration changes.
+(function () {
+  var started = Date.now();
+  function report(label, value) {
+    console.log('[BackendCheck] ' + label + ' ' + JSON.stringify(value));
+  }
+  report('entered', { time: new Date().toISOString() });
+  var targets = [
+    { name: 'log-analyzer', command: 'logai' },
+    { name: '\u9ab0\u5a18\u597d\u611f\u5ea6\uff08\u5c0f\u6e38\u620f\u5408\u96c6\uff09', command: '\u5e84\u56ed' }
+  ];
+  targets.forEach(function (target) {
+    try {
+      var extension = seal.ext.find(target.name);
+      var map = extension && extension.cmdMap;
+      var command = map && map[target.command];
+      report('extension', {
+        name: target.name, found: !!extension,
+        version: extension ? String(extension.version || '') : '',
+        commandCount: map ? Object.keys(map).length : 0,
+        expectedCommand: target.command, commandFound: !!command,
+        solveType: command ? typeof command.solve : 'missing'
+      });
+    } catch (error) {
+      report('extension-error', { name: target.name, error: String(error) });
+    }
+  });
+  Promise.resolve().then(function () {
+    report('promise-callback', { ms: Date.now() - started });
+  });
+  setTimeout(function () {
+    report('timer-callback', { ms: Date.now() - started });
+  }, 100);
+  function probe(label, url) {
+    var begin = Date.now();
+    var settled = false;
+    var timer = setTimeout(function () {
+      if (settled) return;
+      settled = true;
+      report(label, { error: 'No result within 8 seconds; underlying request is not cancelled', ms: Date.now() - begin });
+    }, 8000);
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      value.ms = Date.now() - begin;
+      report(label, value);
+    }
+    try {
+      fetch(url).then(function (response) {
+        return response.text().then(function (body) {
+          var value = { httpStatus: response.status };
+          try {
+            var json = JSON.parse(body);
+            if (json.status !== undefined) value.status = json.status;
+            if (json.ok !== undefined) value.ok = json.ok;
+            if (json.retcode !== undefined) value.retcode = json.retcode;
+          } catch (_) { value.bodyFormat = 'not JSON'; }
+          finish(value);
+        });
+      }).catch(function (error) { finish({ error: String(error) }); });
+    } catch (error) { finish({ error: String(error) }); }
+  }
+  var oneBotBase = 'http://127.0.0.1:34567';
+  try {
+    var logExtension = seal.ext.find('log-analyzer');
+    if (logExtension) oneBotBase = seal.ext.getStringConfig(logExtension, 'OneBot_API_\u5730\u5740') || oneBotBase;
+  } catch (_) {}
+  probe('renderer', 'http://127.0.0.1:3891/health');
+  probe('logai', 'http://127.0.0.1:8000/api/status?id=codex_connectivity_probe_missing');
+  probe('onebot', oneBotBase.replace(/\/$/, '') + '/get_version_info');
+  report('scheduled', { instruction: 'Read [BackendCheck] lines in the runtime log after 10 seconds' });
+})();

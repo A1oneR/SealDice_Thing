@@ -1,0 +1,38 @@
+(function(){
+  const ext=seal.ext.find('骰娘好感度（小游戏合集）');
+  if(!ext){console.log('[AffStorageGrowth] '+JSON.stringify({found:false}));return;}
+  function bytes(value){
+    const text=typeof value==='string'?value:JSON.stringify(value);if(typeof text!=='string')return 0;
+    let count=0;for(let i=0;i<text.length;i++){const n=text.charCodeAt(i);if(n<128)count++;else if(n<2048)count+=2;else if(n>=0xD800&&n<=0xDBFF&&i+1<text.length&&text.charCodeAt(i+1)>=0xDC00&&text.charCodeAt(i+1)<=0xDFFF){count+=4;i++;}else count+=3;}
+    return count;
+  }
+  let parseErrors=0;
+  function read(key,fallback){const raw=ext.storageGet(key);if(!raw)return fallback;try{return JSON.parse(raw);}catch(_){parseErrors++;return fallback;}}
+  const registry=read('aff.registry.v1',{}),ids=Array.isArray(registry.ids)?registry.ids:[],pendingRaw=ext.storageGet('aff.estate.economy.pending.v1')||'[]',pending=read('aff.estate.economy.pending.v1',[]);
+  const fields=['estate','estateHoldings','stats','logaiGenerationTransactions','logaiPromptTransactions','externalRewardTransactions','accountIdentityHistory','lottery','bounty','exchange'];
+  const rootFieldBytes=Object.fromEntries(fields.map(key=>[key,0]));
+  let profileCount=0,emptyProfiles=0,totalProfileBytes=0,maxProfileBytes=0,derivedVeinMapBytes=0,profilesWithVeinMap=0,estatesWithMachines=0,machines=0;
+  for(const id of ids.slice(0,300)){
+    if(typeof id!=='string')continue;
+    const raw=ext.storageGet('aff.profile.v1:'+encodeURIComponent(id));if(!raw){emptyProfiles++;continue;}
+    let p;try{p=JSON.parse(raw);}catch(_){parseErrors++;continue;}if(!p||typeof p!=='object'){emptyProfiles++;continue;}
+    const length=bytes(raw);profileCount++;totalProfileBytes+=length;maxProfileBytes=Math.max(maxProfileBytes,length);
+    fields.forEach(key=>rootFieldBytes[key]+=bytes(p[key]));
+    let hasCache=false;
+    for(const estate of [p.estate,...(Array.isArray(p.estateHoldings)?p.estateHoldings.map(row=>row&&row.estate):[])]){
+      const ind=estate&&estate.industry;if(!ind||typeof ind!=='object')continue;
+      const count=ind.machines&&typeof ind.machines==='object'?Object.values(ind.machines).filter(m=>m&&!m.isPart).length:0;
+      machines+=count;if(count)estatesWithMachines++;
+      if(ind.veins&&typeof ind.veins==='object'){derivedVeinMapBytes+=bytes(ind.veins);hasCache=true;}
+    }
+    if(hasCache)profilesWithVeinMap++;
+  }
+  const pendingSummary={count:Array.isArray(pending)?pending.length:null,bytes:bytes(pendingRaw),lean:0,legacy:0,fullWorldEntries:0,largestEntryBytes:0};
+  if(Array.isArray(pending))pending.forEach(row=>{if(!row||typeof row!=='object')return;pendingSummary[row.protocol==='lean-v1'?'lean':'legacy']++;if(Array.isArray(row.world&&row.world.profiles))pendingSummary.fullWorldEntries++;pendingSummary.largestEntryBytes=Math.max(pendingSummary.largestEntryBytes,bytes(row));});
+  const bridge=globalThis.SealAffectionBridge;
+  console.log('[AffStorageGrowth] '+JSON.stringify({found:true,version:ext.version,storageWritePolicy:bridge&&bridge.storageWritePolicy||null,
+    remoteAuthority:ext.storageGet('aff.estate.remoteAuthority.v1')==='1',financeRemote:ext.storageGet('aff.estate.financeRemote.v1')==='1',
+    registeredIds:ids.length,scannedIds:Math.min(ids.length,300),truncated:ids.length>300,profileCount,emptyProfiles,
+    totalProfileBytes,maxProfileBytes,rootFieldBytes,profilesWithVeinMap,derivedVeinMapBytes,estatesWithMachines,machines,
+    pending:pendingSummary,parseErrors,note:'Read only; counts latest registry profiles (up to 300), not historical write volume. No profiles, assets, identifiers, keys or settings are changed or output.'}));
+})();

@@ -4,11 +4,61 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+// Each run keeps its own visual artifacts without overwriting documentation.
+const previewDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aff-render-previews-'));
+console.log('[Renderer test previews]', previewDir);
 let canvasApi;
 try { canvasApi = require('../renderer/node_modules/@napi-rs/canvas'); }
 catch (error) { canvasApi = require('../renderer/node_modules/canvas'); }
 const { createCanvas, loadImage } = canvasApi;
 const { renderView, normalizeView, server } = require('../renderer/server');
+
+test('斗蛐蛐大厅和帮助使用独立插图与可缩放图片版式',async()=>{
+  const art=await loadImage(path.join(__dirname,'../renderer/assets/cricket-arena.webp'));
+  assert.ok(art.width>=1000&&art.height>=650);
+  for (const [page,expectedHeight] of [['lobby',778],['help',924],['stats',790]]) {
+    const buffer=await renderView({kind:'cricket',cricketPanel:{page,status:'竞猜中 · 第 1 回合 · 1 对 6',
+      name:'测试玩家',metrics:{plays:3,wins:2,losses:1,hitRate:'66.7%',maxOdds:'3.90×',maxWinningOdds:'2.10×',
+        netCoins:-200000,redBets:2,redWins:1,blueBets:1,blueWins:1,maxWinStreak:2,maxLossStreak:1,streakPartial:true},
+      favorites:[{name:'深潜者',count:2},{name:'食尸鬼',count:1}]}});
+    const preview=await loadImage(buffer);
+    assert.deepEqual([preview.width,preview.height],[1080,expectedHeight]);
+    assert.ok(buffer.length>100000);
+    fs.writeFileSync(path.join(previewDir,'cricket-'+page+'.png'),buffer);
+  }
+});
+
+test('斗蛐蛐单局战报将参战统计和押注结算合成一张 PNG',async()=>{
+  const report={index:1,arena:{name:'测试赛场'},winner:'red',combat:{units:[
+    {side:'red',name:'测试怪物',kills:1,deaths:0,assists:0,damage:15.5,survivalMs:2000,rating:1.7}
+  ]},settlement:{unit:'chips',red:[{name:'胜方玩家',stake:100,payout:200}],blue:[{name:'败方玩家',stake:100,payout:0,revived:true}]}};
+  const buffer=await renderView({kind:'cricket',cricketPanel:{page:'round-report',report}});
+  const image=await loadImage(buffer);
+  assert.equal(image.width,1080);
+  assert.equal(image.height,499);
+  const withoutBets=await renderView({kind:'cricket',cricketPanel:{page:'round-report',report:{...report,settlement:null}}});
+  assert.notDeepEqual(buffer,withoutBets);
+  fs.writeFileSync(path.join(previewDir,'cricket-round-report.png'),buffer);
+});
+
+test('斗蛐蛐全服怪物统计与跨维趣味排行榜可渲染为专用 PNG',async()=>{
+  const stats={rounds:12,appearances:72,averageRating:1.04,monsters:[
+    {id:16,name:'克苏鲁星之眷族',appearances:10,rounds:8,wins:7,kills:18,deaths:3,assists:5,kda:7.67,avgDamage:94.5,maxDamage:162,avgSurvivalMs:18200,maxSurvivalMs:34000,bestMap:{id:'rlyeh-pillars',name:'拉莱耶沉没石柱',appearances:4,wins:3,winRate:0.75},clutchAttempts:2,clutchWins:1,clutchRate:0.5,maxClutchOpponents:4,rating:1.42},
+    {id:224,name:'血舌',appearances:8,rounds:6,wins:2,kills:9,deaths:7,assists:4,kda:1.86,avgDamage:58.2,maxDamage:110,avgSurvivalMs:7200,maxSurvivalMs:15400,bestMap:{id:'azathoth-court',name:'阿撒托斯混沌宫廷',appearances:3,wins:1,winRate:0.33},clutchAttempts:1,clutchWins:0,clutchRate:0,maxClutchOpponents:0,rating:0.86}
+  ]};
+  const boards={summary:{rounds:12,appearances:72,activeMonsters:2,totalMonsters:91},boards:[
+    {id:'rating-kings',badge:'🏆',title:'版本答案榜',tagline:'综合 Rating 巅峰',items:[{rank:1,name:'克苏鲁星之眷族',primaryLabel:'Rating 1.42',secondaryLabel:'胜率 70.0% · 10场'}]},
+    {id:'one-punch',badge:'💥',title:'一拳拆迁办',tagline:'单局最高伤害纪录',items:[{rank:1,name:'克苏鲁星之眷族',primaryLabel:'单场 162 伤',secondaryLabel:'均伤 94.5'}]}
+  ],mapKings:[{arenaId:'rlyeh-pillars',arenaName:'拉莱耶沉没石柱',monsterName:'克苏鲁星之眷族',winRate:0.75}],
+  bossBoard:{rounds:3,wins:2,defeated:1,maxWinStreak:2,items:[{rank:1,name:'克苏鲁',primaryLabel:'最高 2 连胜',defeated:0}]}};
+  const statsImg=await loadImage(await renderView({kind:'cricket',cricketPanel:{page:'monster-stats',stats,boards}}));
+  assert.deepEqual([statsImg.width,statsImg.height],[1080,934]);
+  const funBuf=await renderView({kind:'cricket',cricketPanel:{page:'fun-boards',stats,boards}});
+  const funImg=await loadImage(funBuf);
+  assert.deepEqual([funImg.width,funImg.height],[1080,1324]);
+  fs.writeFileSync(path.join(previewDir,'cricket-fun-boards.png'),funBuf);
+});
 
 test('德州四种花色使用矢量路径而非服务器字体', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'server.js'), 'utf8');
@@ -82,7 +132,7 @@ test('渲染器生成1200x900非空PNG并保留预览', async () => {
   const image = await loadImage(png);
   assert.equal(image.width, 1200);
   assert.equal(image.height, 900);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'render-preview.png'), png);
+  fs.writeFileSync(path.join(previewDir, 'render-preview.png'), png);
 });
 
 test('赌场、骰子和钓鱼三类背景均可渲染', async () => {
@@ -119,7 +169,7 @@ test('档案彩色模块和详细数据块可渲染并保留预览', async () =>
   const image = await loadImage(png);
   assert.equal(image.width, 1200);
   assert.equal(image.height, 900);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'profile-preview.png'), png);
+  fs.writeFileSync(path.join(previewDir, 'profile-preview.png'), png);
 
   const detailPng = await renderView({
     kind: 'stats', title: '亡命神抽 · 详细统计', subtitle: '测试员的项目档案',
@@ -133,7 +183,7 @@ test('档案彩色模块和详细数据块可渲染并保留预览', async () =>
     lines: ['文字回退仍然保留'], quote: '每一次收获和代价都已经分开记录。'
   });
   assert.ok(detailPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'stats-preview.png'), detailPng);
+  fs.writeFileSync(path.join(previewDir, 'stats-preview.png'), detailPng);
 });
 
 test('每日签到与礼物架、赠礼结果使用专用场景渲染', async () => {
@@ -146,10 +196,11 @@ test('每日签到与礼物架、赠礼结果使用专用场景渲染', async ()
   assert.equal(normalizedDaily.dailyScene.tier, 'best');
   assert.equal(normalizedDaily.dailyScene.tierName, '最好的待遇');
   assert.equal(normalizedDaily.dailyScene.relationProgress, 0.215);
+  assert.equal(normalizeView({...dailyInput,dailyScene:{...dailyInput.dailyScene,status:'menu'}}).dailyScene.status,'menu');
   const dailyPng = await renderView(dailyInput);
   assert.ok(dailyPng.length > 50_000);
   let image = await loadImage(dailyPng); assert.equal(image.width, 1200); assert.equal(image.height, 900);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'daily-preview.png'), dailyPng);
+  fs.writeFileSync(path.join(previewDir, 'daily-preview.png'), dailyPng);
 
   const gifts = [
     ['甜食', ['蛋糕', '星光糖', '巧克力', '布丁']], ['零食', ['饼干', '薯片', '海苔脆片', '坚果礼盒']],
@@ -167,7 +218,7 @@ test('每日签到与礼物架、赠礼结果使用专用场景渲染', async ()
   const menuPng = await renderView(menuInput);
   assert.ok(menuPng.length > 50_000);
   image = await loadImage(menuPng); assert.equal(image.width, 1200); assert.equal(image.height, 900);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'gift-menu-preview.png'), menuPng);
+  fs.writeFileSync(path.join(previewDir, 'gift-menu-preview.png'), menuPng);
 
   const resultInput = {
     kind: 'gift', title: '赠礼 · 懒人沙发', subtitle: '家具 · 已送达', quote: '骰娘和礼物测试员一起为懒人沙发挑好了位置，房间里又多了一处共同的痕迹。',
@@ -175,7 +226,7 @@ test('每日签到与礼物架、赠礼结果使用专用场景渲染', async ()
   };
   const resultPng = await renderView(resultInput);
   assert.ok(resultPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'gift-result-preview.png'), resultPng);
+  fs.writeFileSync(path.join(previewDir, 'gift-result-preview.png'), resultPng);
 
   const insufficientPng = await renderView({
     ...resultInput, title: '赠礼 · 游戏币不足', subtitle: '家具 · 床头柜', quote: '骰娘轻轻敲了敲空空的钱袋：“游戏币不够哦。”',
@@ -220,7 +271,7 @@ test('德州完整赌桌、21点面对面牌桌与回合结算面板、图片教
     }
   });
   assert.ok(pokerPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'poker-table-preview.png'), pokerPng);
+  fs.writeFileSync(path.join(previewDir, 'poker-table-preview.png'), pokerPng);
 
   const pokerHandResultView = {
     kind: 'poker', title: '德州扑克淘汰赛', subtitle: '单手结束 · 保留筹码继续淘汰赛', quote: '本手没有结算整场战绩，也不会再次扣费。',
@@ -242,7 +293,7 @@ test('德州完整赌桌、21点面对面牌桌与回合结算面板、图片教
   assert.match(normalizedPokerHandResult.pokerTable.nextAction, /下一手/);
   const pokerHandResultPng = await renderView(pokerHandResultView);
   assert.ok(pokerHandResultPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'poker-hand-result-preview.png'), pokerHandResultPng);
+  fs.writeFileSync(path.join(previewDir, 'poker-hand-result-preview.png'), pokerHandResultPng);
 
   const pokerResultView = {
     kind: 'poker', title: '德州扑克淘汰赛', subtitle: '整场结算 · 最后一名有筹码者获得冠军', quote: '整场战绩、好感与游戏币回报现已写入档案。',
@@ -262,7 +313,7 @@ test('德州完整赌桌、21点面对面牌桌与回合结算面板、图片教
   assert.match(normalizedPokerResult.pokerTable.nextAction, /下一局/);
   const pokerResultPng = await renderView(pokerResultView);
   assert.ok(pokerResultPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'poker-result-preview.png'), pokerResultPng);
+  fs.writeFileSync(path.join(previewDir, 'poker-result-preview.png'), pokerResultPng);
 
   const blackjackPng = await renderView({
     kind: 'blackjack', title: '生化危机7 · 21点', subtitle: '连续停牌后结算 · 王牌可连续使用', quote: '爆牌不会立即结算，当前仍可连续使用王牌修正牌面。',
@@ -275,7 +326,7 @@ test('德州完整赌桌、21点面对面牌桌与回合结算面板、图片教
     }
   });
   assert.ok(blackjackPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'blackjack-table-preview.png'), blackjackPng);
+  fs.writeFileSync(path.join(previewDir, 'blackjack-table-preview.png'), blackjackPng);
 
   const blackjackResultView = {
     kind: 'blackjack', title: '生化危机7 · 21点', subtitle: '结算牌面保留 · 抽牌开启下一回合', quote: '双方停牌后的最终牌面已保留；看清结算后再开启下一回合。',
@@ -298,7 +349,7 @@ test('德州完整赌桌、21点面对面牌桌与回合结算面板、图片教
   assert.deepEqual(normalizedResult.blackjackTable.recentActions, ['骰娘 使用王牌：退回、护盾', '骰娘 停牌。']);
   const blackjackResultPng = await renderView(blackjackResultView);
   assert.ok(blackjackResultPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'blackjack-result-preview.png'), blackjackResultPng);
+  fs.writeFileSync(path.join(previewDir, 'blackjack-result-preview.png'), blackjackResultPng);
 
   const tutorialPng = await renderView({
     kind: 'blackjack', title: '生化危机7 · 21点教程', subtitle: '第 2/5 页 · 即时与持续王牌', quote: '标记为敌方专属的王牌不会进入玩家卡池。',
@@ -312,7 +363,7 @@ test('德州完整赌桌、21点面对面牌桌与回合结算面板、图片教
     }
   });
   assert.ok(tutorialPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'blackjack-tutorial-preview.png'), tutorialPng);
+  fs.writeFileSync(path.join(previewDir, 'blackjack-tutorial-preview.png'), tutorialPng);
 });
 
 test('刮刮乐彩票涂层与揭晓票面可渲染', async () => {
@@ -324,7 +375,7 @@ test('刮刮乐彩票涂层与揭晓票面可渲染', async () => {
     }
   });
   assert.ok(coveredPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'scratch-ticket-covered-preview.png'), coveredPng);
+  fs.writeFileSync(path.join(previewDir, 'scratch-ticket-covered-preview.png'), coveredPng);
 
   const revealedPng = await renderView({
     kind: 'scratch', title: '骰娘刮刮乐', subtitle: '四种票面 · 单票奖金硬上限100倍', quote: '幸运数字命中，奖金已经进入统一钱包。',
@@ -337,7 +388,7 @@ test('刮刮乐彩票涂层与揭晓票面可渲染', async () => {
     }
   });
   assert.ok(revealedPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'scratch-ticket-revealed-preview.png'), revealedPng);
+  fs.writeFileSync(path.join(previewDir, 'scratch-ticket-revealed-preview.png'), revealedPng);
 
   const lossPng = await renderView({
     kind: 'scratch', title: '骰娘刮刮乐', subtitle: '四种票面 · 单票奖金硬上限100倍', quote: '这张票没有中奖，好感 -4。',
@@ -347,7 +398,7 @@ test('刮刮乐彩票涂层与揭晓票面可渲染', async () => {
     }
   });
   assert.ok(lossPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'scratch-ticket-loss-preview.png'), lossPng);
+  fs.writeFileSync(path.join(previewDir, 'scratch-ticket-loss-preview.png'), lossPng);
 
   const variants = [
     { type: '三同符号', cells: Array.from({ length: 9 }, (_, index) => ({ symbol: ['星', '月', '花'][index % 3] })) },
@@ -374,19 +425,19 @@ test('双色球、生死骰与借款专用票面均可渲染', async () => {
       prizeTable: [{ label: '5红+蓝', tier: '一等奖', prize: 1000 }]
     }
   });
-  assert.ok(lotteryPng.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'lottery-result-preview.png'), lotteryPng);
+  assert.ok(lotteryPng.length > 50_000); fs.writeFileSync(path.join(previewDir, 'lottery-result-preview.png'), lotteryPng);
 
   const deathDicePng = await renderView({
     kind: 'scratch', title: '生死骰', subtitle: 'All In · 一掷定生死 · 不计算好感', quote: '骰子停在空白面。',
     deathDiceScene: { mode: 'result', difficulty: '简单', stake: 500, multiplier: 1.2, roll: 3, survived: true, payout: 600, balance: 600, faces: ['空白', '空白', '空白', '空白', '空白', '死亡'] }
   });
-  assert.ok(deathDicePng.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'death-dice-preview.png'), deathDicePng);
+  assert.ok(deathDicePng.length > 50_000); fs.writeFileSync(path.join(previewDir, 'death-dice-preview.png'), deathDicePng);
 
   const loanPng = await renderView({
     kind: 'scratch', title: '骰娘借款处', subtitle: '九出十三归 · 到手150 · 每笔应还195', quote: '本次到账150游戏币，好感-30。',
     loanScene: { mode: 'borrowed', balance: 250, affection: 50, eligible: false, outstanding: 2, debt: 390, threshold: 345, nextPenalty: 40, borrowed: 150, affectionDelta: -30, totalBorrowed: 300, totalRepaid: 0, totalAffectionLost: 50, totalAffectionRestored: 0 }
   });
-  assert.ok(loanPng.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'loan-preview.png'), loanPng);
+  assert.ok(loanPng.length > 50_000); fs.writeFileSync(path.join(previewDir, 'loan-preview.png'), loanPng);
 });
 
 test('视频扑克可渲染置顶赔率、单手换牌、五手结算、翻牌复活与独特统计', async () => {
@@ -403,14 +454,14 @@ test('视频扑克可渲染置顶赔率、单手换牌、五手结算、翻牌�
   };
   const normalizedMenu = normalizeView(menuInput); assert.equal(normalizedMenu.videoPokerScene.paytable.length, 9); assert.equal(normalizedMenu.videoPokerScene.jackpot, 1358.7);
   let png = await renderView(menuInput); assert.ok(png.length > 50_000); let image = await loadImage(png); assert.equal(image.width, 1200); assert.equal(image.height, 900);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'video-poker-menu-preview.png'), png);
+  fs.writeFileSync(path.join(previewDir, 'video-poker-menu-preview.png'), png);
 
   const cards = [{ rank: 'J', suit: 'H' }, { rank: 'J', suit: 'D' }, { rank: '7', suit: 'S' }, { rank: '9', suit: 'C' }, { rank: 'A', suit: 'H' }];
   png = await renderView({
     ...menuInput, subtitle: 'J或更好 · 10币机台', quote: '保留J对子，换掉其余三张牌。',
     videoPokerScene: { ...menuInput.videoPokerScene, mode: 'deal', phase: 'deal', initialHand: cards, hand: cards, held: [true, true, false, false, false], help: ['.视频扑克 保留 1,2', '.视频扑克 换 3,4,5'] }
   });
-  assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'video-poker-deal-preview.png'), png);
+  assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'video-poker-deal-preview.png'), png);
 
   const fiveHands = [
     cards, [{ rank: 'J', suit: 'H' }, { rank: 'J', suit: 'D' }, { rank: 'J', suit: 'C' }, { rank: '9', suit: 'C' }, { rank: 'A', suit: 'H' }],
@@ -427,7 +478,7 @@ test('视频扑克可渲染置顶赔率、单手换牌、五手结算、翻牌�
     }
   };
   const normalizedFive = normalizeView(fiveInput); assert.equal(normalizedFive.videoPokerScene.hands.length, 5); assert.equal(normalizedFive.videoPokerScene.handPayouts[0], 7.5);
-  png = await renderView(fiveInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'video-poker-five-hand-preview.png'), png);
+  png = await renderView(fiveInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'video-poker-five-hand-preview.png'), png);
 
   const gambleInput = {
     ...menuInput, subtitle: 'J或更好 · 翻牌挑战', quote: '点数相同也算失败，可以额外支付游戏币复活。',
@@ -438,7 +489,7 @@ test('视频扑克可渲染置顶赔率、单手换牌、五手结算、翻牌�
     }
   };
   const normalizedGamble = normalizeView(gambleInput); assert.equal(normalizedGamble.videoPokerScene.reviveRound, 7); assert.equal(normalizedGamble.videoPokerScene.reviveRate, 0.75); assert.equal(normalizedGamble.videoPokerScene.cashoutLocked, false);
-  png = await renderView(gambleInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'video-poker-high-low-preview.png'), png);
+  png = await renderView(gambleInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'video-poker-high-low-preview.png'), png);
 
   const lockedPng = await renderView({
     ...gambleInput, subtitle: 'J或更好 · 复活锁定', quote: '再猜中一轮后才可恢复收下奖金。',
@@ -448,7 +499,7 @@ test('视频扑克可渲染置顶赔率、单手换牌、五手结算、翻牌�
       help: ['.视频扑克 比大 / 比小', '.视频扑克 放弃']
     }
   });
-  assert.ok(lockedPng.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'video-poker-revive-lock-preview.png'), lockedPng);
+  assert.ok(lockedPng.length > 50_000); fs.writeFileSync(path.join(previewDir, 'video-poker-revive-lock-preview.png'), lockedPng);
 
   const statsInput = {
     ...menuInput, subtitle: '专属统计 · 全机台汇总', quote: 'Jackpot与翻牌记录独立保存在刮刮栏目统计中。',
@@ -459,7 +510,7 @@ test('视频扑克可渲染置顶赔率、单手换牌、五手结算、翻牌�
       }, help: ['.视频扑克 10 / 30 / 50', '.我的 刮刮']
     }
   };
-  png = await renderView(statsInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'video-poker-stats-preview.png'), png);
+  png = await renderView(statsInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'video-poker-stats-preview.png'), png);
 
   const scratchStatsInput = {
     kind: 'stats', title: '刮刮乐 · 详细统计', subtitle: '扑克员的项目档案', quote: '刮刮、彩票、风险游戏与视频扑克统一归入本栏目。',
@@ -470,7 +521,7 @@ test('视频扑克可渲染置顶赔率、单手换牌、五手结算、翻牌�
     }))
   };
   assert.equal(normalizeView(scratchStatsInput).tiles.length, 15);
-  png = await renderView(scratchStatsInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'scratch-stats-preview.png'), png);
+  png = await renderView(scratchStatsInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'scratch-stats-preview.png'), png);
 });
 
 test('亡命神抽专用桌面可渲染甲板、强制道具目标与十花色战利品', async () => {
@@ -494,7 +545,7 @@ test('亡命神抽专用桌面可渲染甲板、强制道具目标与十花色�
     }
   });
   assert.ok(menuPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'dmd-menu-preview.png'), menuPng);
+  fs.writeFileSync(path.join(previewDir, 'dmd-menu-preview.png'), menuPng);
 
   const playerCollection = suits.map((suit, index) => ({ suit, name: names[index], value: index < 6 ? 7 - index : 0, count: index < 6 ? 1 : 0 }));
   const botCollection = suits.map((suit, index) => ({ suit, name: names[index], value: index % 2 ? 5 : 0, count: index % 2 ? 1 : 0 }));
@@ -528,7 +579,7 @@ test('亡命神抽专用桌面可渲染甲板、强制道具目标与十花色�
   const tablePng = await renderView(tableInput);
   assert.ok(tablePng.length > 50_000);
   const image = await loadImage(tablePng); assert.equal(image.width, 1200); assert.equal(image.height, 900);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'dmd-table-preview.png'), tablePng);
+  fs.writeFileSync(path.join(previewDir, 'dmd-table-preview.png'), tablePng);
 
   const tutorialPng = await renderView({
     kind: 'dmd', title: '亡命神抽 · 完整教程', subtitle: '第 2/3 页 · 十种花色牌效', quote: '所有存在合法目标的牌效都必须执行。',
@@ -542,7 +593,7 @@ test('亡命神抽专用桌面可渲染甲板、强制道具目标与十花色�
     }
   });
   assert.ok(tutorialPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'dmd-tutorial-preview.png'), tutorialPng);
+  fs.writeFileSync(path.join(previewDir, 'dmd-tutorial-preview.png'), tutorialPng);
 });
 
 test('Farkle专用骰桌可渲染帮助、真实骰面、玩家进度与结算数据', async () => {
@@ -559,7 +610,7 @@ test('Farkle专用骰桌可渲染帮助、真实骰面、玩家进度与结算�
     }
   });
   assert.ok(menuPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'farkle-menu-preview.png'), menuPng);
+  fs.writeFileSync(path.join(previewDir, 'farkle-menu-preview.png'), menuPng);
 
   const tableInput = {
     kind: 'farkle', title: 'Farkle · 快艇骰对决', subtitle: '入场100 · 1v1固定5000分获胜', quote: '红色的1和5可以单独计分。',
@@ -580,7 +631,7 @@ test('Farkle专用骰桌可渲染帮助、真实骰面、玩家进度与结算�
   assert.ok(tablePng.length > 50_000);
   const image = await loadImage(tablePng);
   assert.equal(image.width, 1200); assert.equal(image.height, 900);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'farkle-table-preview.png'), tablePng);
+  fs.writeFileSync(path.join(previewDir, 'farkle-table-preview.png'), tablePng);
 
   const tutorialPng = await renderView({
     kind: 'farkle', title: 'Farkle快艇骰 · 完整教程', subtitle: '第 2/2 页 · 全部计分组合', quote: '先认单1、单5和三条，再寻找顺子、三对与高条数组合。',
@@ -599,7 +650,7 @@ test('Farkle专用骰桌可渲染帮助、真实骰面、玩家进度与结算�
     }
   });
   assert.ok(tutorialPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'farkle-tutorial-preview.png'), tutorialPng);
+  fs.writeFileSync(path.join(previewDir, 'farkle-tutorial-preview.png'), tutorialPng);
 
   const bustInput = {
     kind: 'farkle', title: 'Farkle · 快艇骰对决', subtitle: '入场100 · 1v1固定5000分获胜', quote: '爆骰骰面仅用于回看，当前已轮到玩家重新投掷。',
@@ -619,7 +670,7 @@ test('Farkle专用骰桌可渲染帮助、真实骰面、玩家进度与结算�
   assert.equal(normalizedBust.farkleTable.lastBotTurn.gained, 1500);
   const bustPng = await renderView(bustInput);
   assert.ok(bustPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'farkle-bust-preview.png'), bustPng);
+  fs.writeFileSync(path.join(previewDir, 'farkle-bust-preview.png'), bustPng);
 });
 
 test('钓鱼详细统计可显示最大鱼、最小鱼与图鉴进度', async () => {
@@ -637,7 +688,7 @@ test('钓鱼详细统计可显示最大鱼、最小鱼与图鉴进度', async ()
   });
   assert.ok(png.length > 50_000);
   const image = await loadImage(png); assert.equal(image.width, 1200); assert.equal(image.height, 900);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'fishing-stats-preview.png'), png);
+  fs.writeFileSync(path.join(previewDir, 'fishing-stats-preview.png'), png);
 });
 
 test('钓鱼水域菜单、垂钓现场与断线状态可渲染', async () => {
@@ -653,7 +704,7 @@ test('钓鱼水域菜单、垂钓现场与断线状态可渲染', async () => {
     }
   });
   assert.ok(menuPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'fishing-menu-preview.png'), menuPng);
+  fs.writeFileSync(path.join(previewDir, 'fishing-menu-preview.png'), menuPng);
 
   const scenePng = await renderView({
     kind: 'fishing', title: '钓鱼佬 · 风险与收获', subtitle: '大海 · 高风险水域', quote: '鱼越来越大，下一次也可能让整个鱼篓归零。',
@@ -669,7 +720,7 @@ test('钓鱼水域菜单、垂钓现场与断线状态可渲染', async () => {
     }
   });
   assert.ok(scenePng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'fishing-scene-preview.png'), scenePng);
+  fs.writeFileSync(path.join(previewDir, 'fishing-scene-preview.png'), scenePng);
 
   const lostPng = await renderView({
     kind: 'fishing', title: '钓鱼佬 · 风险与收获', quote: '这次判断过于激进。',
@@ -696,7 +747,7 @@ test('钓鱼图鉴归一化96种资产并渲染4x4锁定页', async () => {
   assert.equal(normalized.fishingScene.status, 'dex'); assert.equal(normalized.fishingScene.dexEntries.length, 16);
   assert.equal(normalized.fishingScene.dexEntries[0].asset, 'fish-081'); assert.equal(normalized.fishingScene.dexEntries[15].asset, 'fish-096');
   const png = await renderView(dexInput); assert.ok(png.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'fishing-dex-preview.png'), png);
+  fs.writeFileSync(path.join(previewDir, 'fishing-dex-preview.png'), png);
 });
 
 test('钓鱼96张透明鱼类精灵均可加载且实际替换矢量兜底', async () => {
@@ -734,7 +785,7 @@ test('智力打工菜单、题目与专项统计可渲染', async () => {
   assert.ok(activePng.length > 50_000);
   const activeImage = await loadImage(activePng);
   assert.equal(activeImage.width, 1200); assert.equal(activeImage.height, 900);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'work-active-preview.png'), activePng);
+  fs.writeFileSync(path.join(previewDir, 'work-active-preview.png'), activePng);
 
   const sudokuInput = {
     kind: 'work', title: '智力打工 · 题目工坊', subtitle: '数独 · 200游戏币/小时 · 第1题', quote: '九个九宫格各自使用一圈金色边框。',
@@ -743,7 +794,7 @@ test('智力打工菜单、题目与专项统计可渲染', async () => {
   };
   const normalizedSudoku = normalizeView(sudokuInput); assert.equal(normalizedSudoku.workScene.puzzle.puzzle.length, 81);
   const sudokuPng = await renderView(sudokuInput); assert.ok(sudokuPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'work-sudoku-preview.png'), sudokuPng);
+  fs.writeFileSync(path.join(previewDir, 'work-sudoku-preview.png'), sudokuPng);
 
   const creekInput = {
     kind: 'work', title: '智力打工 · 题目工坊', subtitle: 'Creek溪流 · 200游戏币/小时 · 第1题', quote: '外围只保留边框，数字节点只出现在内部交点。',
@@ -752,7 +803,7 @@ test('智力打工菜单、题目与专项统计可渲染', async () => {
   };
   const normalizedCreek = normalizeView(creekInput); assert.equal(normalizedCreek.workScene.puzzle.clues.length, 8); assert.equal(normalizedCreek.workScene.puzzle.unique, true);
   const creekPng = await renderView(creekInput); assert.ok(creekPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'work-creek-preview.png'), creekPng);
+  fs.writeFileSync(path.join(previewDir, 'work-creek-preview.png'), creekPng);
 
   const rendererSource = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'server.js'), 'utf8');
   const workBlock = rendererSource.slice(rendererSource.indexOf('function drawWorkScene('), rendererSource.indexOf('async function renderView('));
@@ -767,7 +818,7 @@ test('智力打工菜单、题目与专项统计可渲染', async () => {
     quote: '本次工作已结算；发送“.打工 开始”可以开始新一班。'
   });
   assert.ok(summaryPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'work-summary-preview.png'), summaryPng);
+  fs.writeFileSync(path.join(previewDir, 'work-summary-preview.png'), summaryPng);
 
   const statsPng = await renderView({
     kind: 'work', title: '智力打工 · 专项统计', subtitle: '打工测试员 · 历史记录',
@@ -776,14 +827,14 @@ test('智力打工菜单、题目与专项统计可渲染', async () => {
     quote: '余额达到200后仍可答题，但不再发薪。'
   });
   assert.ok(statsPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'work-stats-preview.png'), statsPng);
+  fs.writeFileSync(path.join(previewDir, 'work-stats-preview.png'), statsPng);
 
   const calculatorPng = await renderView({
     kind: 'work', title: '智力打工 · 计算器游戏', subtitle: '第6关 · 200游戏币/小时 · 第1题', quote: '按钮可以连续输入：.打工 按 221122333。',
     workScene: { mode: 'active', type: 'calculator', typeName: '计算器游戏', name: '打工测试员', coins: 12, workLimit: 200, attemptsLeft: 1, elapsedMs: 24000,
       puzzle: { level: 6, target: 32, stepLimit: 4, stepsLeft: 2, value: '310', options: [{ index: 1, label: '末位+2', color: '#db7633' }, { index: 2, label: '×2', color: '#318dd9' }, { index: 3, label: '<<', color: '#db7633' }, { index: 4, label: '数位和', color: '#318dd9' }], history: [{ option: 1, label: '末位+2', before: '155', after: '157' }, { option: 2, label: '×2', before: '157', after: '314' }] }, stats: {} }
   });
-  assert.ok(calculatorPng.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'work-calculator-preview.png'), calculatorPng);
+  assert.ok(calculatorPng.length > 50_000); fs.writeFileSync(path.join(previewDir, 'work-calculator-preview.png'), calculatorPng);
 });
 
 test('计算器游戏图片场景包含按钮与连续按键提示', async () => {
@@ -815,7 +866,7 @@ test('竞拍之王可渲染助手、菜单、暗标、开箱、图鉴与图片�
   assert.ok(normalizedAssistant.auctionScene.assistants.some((assistant) => assistant.kind === 'valuation'));
   assert.ok(normalizedAssistant.auctionScene.assistants.some((assistant) => assistant.kind === 'statistics'));
   const assistantPng = await renderView(assistantInput); assert.ok(assistantPng.length > 80_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'auction-assistant-preview.png'), assistantPng);
+  fs.writeFileSync(path.join(previewDir, 'auction-assistant-preview.png'), assistantPng);
 
   const menuPng = await renderView({
     kind: 'auction', title: '竞拍之王', subtitle: '默认新手仓 · 货品拼格观察 · 五轮暗标', quote: '测试员的助手：加布里埃拉',
@@ -831,7 +882,7 @@ test('竞拍之王可渲染助手、菜单、暗标、开箱、图鉴与图片�
     }
   });
   assert.equal(normalizeView({ auctionScene: { mode: 'menu', auctionRate: 10000 } }).auctionScene.auctionRate, 10000);
-  assert.ok(menuPng.length > 80_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'auction-menu-preview.png'), menuPng);
+  assert.ok(menuPng.length > 80_000); fs.writeFileSync(path.join(previewDir, 'auction-menu-preview.png'), menuPng);
 
   const players = [
     { name: '测试员', active: true, submitted: true, confirmed: false, status: '调整中', isViewer: true, ownBid: 168000, rank: 2, rankRound: 3, rankHistory: [4, 2, 2, 0, 0] },
@@ -900,7 +951,7 @@ test('竞拍之王可渲染助手、菜单、暗标、开箱、图鉴与图片�
   assert.deepEqual(normalizedBidding.auctionScene.assistantReport.valuation, { label: '第3轮整箱估价', low: 420000, high: 590000, confidence: '较高' });
   assert.deepEqual(normalizedBidding.auctionScene.players[0].rankHistory, [4, 2, 2, 0, 0]);
   const biddingPng = await renderView(biddingInput); assert.ok(biddingPng.length > 80_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'auction-bidding-preview.png'), biddingPng);
+  fs.writeFileSync(path.join(previewDir, 'auction-bidding-preview.png'), biddingPng);
   const hiddenInput = {
     ...biddingInput,
     quote: '战争迷雾中只显示本轮公共探照灯揭开的品质色，不泄露物品轮廓。',
@@ -915,7 +966,7 @@ test('竞拍之王可渲染助手、菜单、暗标、开箱、图鉴与图片�
   assert.equal(normalizedHidden.auctionScene.items.length, 0);
   assert.equal(normalizedHidden.auctionScene.cells.filter((cell) => cell.revealed).length, 4);
   const hiddenPng = await renderView(hiddenInput); assert.ok(hiddenPng.length > 80_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'auction-hidden-preview.png'), hiddenPng);
+  fs.writeFileSync(path.join(previewDir, 'auction-hidden-preview.png'), hiddenPng);
 
   const items = [
     ['古董航海仪', '收藏品', 2, '稀有', '保存良好', 178000], ['机械腕表', '奢侈品', 2, '稀有', '明显磨损', 126000],
@@ -939,7 +990,7 @@ test('竞拍之王可渲染助手、菜单、暗标、开箱、图鉴与图片�
     }
   });
   assert.ok(resultPng.length > 80_000); const resultImage = await loadImage(resultPng); assert.equal(resultImage.width, 1200); assert.equal(resultImage.height, 900);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'auction-result-preview.png'), resultPng);
+  fs.writeFileSync(path.join(previewDir, 'auction-result-preview.png'), resultPng);
 
   const collectionPng = await renderView({
     kind: 'auction', title: '竞拍之王 · 详细统计', subtitle: '测试员的项目档案', quote: '只有正式成交并安全结算的货品才会点亮图鉴。',
@@ -959,7 +1010,7 @@ test('竞拍之王可渲染助手、菜单、暗标、开箱、图鉴与图片�
       players: [], tools: [], feedback: [], items: items.map((item, index) => ({ ...item, count: index + 1, bestValue: item.value }))
     }
   });
-  assert.ok(collectionPng.length > 80_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'auction-collection-preview.png'), collectionPng);
+  assert.ok(collectionPng.length > 80_000); fs.writeFileSync(path.join(previewDir, 'auction-collection-preview.png'), collectionPng);
 
   const tutorialPng = await renderView({
     kind: 'auction', title: '竞拍之王 · 完整教程', subtitle: '第 3/5 页 · 自由改价与名次轨迹', quote: '系统公开每轮名次，但不公开对手具体金额。',
@@ -973,7 +1024,7 @@ test('竞拍之王可渲染助手、菜单、暗标、开箱、图鉴与图片�
       ].map(([title, description, tag]) => ({ title, description, tag }))
     }
   });
-  assert.ok(tutorialPng.length > 80_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'auction-tutorial-preview.png'), tutorialPng);
+  assert.ok(tutorialPng.length > 80_000); fs.writeFileSync(path.join(previewDir, 'auction-tutorial-preview.png'), tutorialPng);
 });
 
 test('HTTP渲染接口返回短链接并可下载PNG', async (t) => {
@@ -1015,7 +1066,7 @@ test('爱赢一切可渲染菜单、进行中牌桌、完整摊牌结算与图�
     loveTable: { status: 'menu', phase: 'menu', phaseLabel: '选择模式', maxRounds: 7, deckCount: 49, cards: deckCards.map((item, index) => ({ ...item, count: [18, 12, 12, 6, 1][index] })), players: [], help: ['.爱赢一切 人机', '.爱赢一切 开房 / 加入 / 开始', '.爱赢一切 教程 1'] }
   };
   const normalizedMenu = normalizeView(menuInput); assert.equal(normalizedMenu.loveTable.cards.length, 5); assert.equal(normalizedMenu.loveTable.cards[4].count, 1);
-  let png = await renderView(menuInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'love-menu-preview.png'), png);
+  let png = await renderView(menuInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'love-menu-preview.png'), png);
 
   const activeInput = {
     kind: 'love', title: '爱赢一切 · 1v1牌桌', subtitle: '锁定公开牌与宣告 · 每7轮压力洗牌并减半筹码', quote: '双方选择在确认前互不公开。',
@@ -1027,7 +1078,7 @@ test('爱赢一切可渲染菜单、进行中牌桌、完整摊牌结算与图�
       ], help: ['双方均已私聊锁定', '.爱赢一切 确认公开（群内）']
     }
   };
-  png = await renderView(activeInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'love-table-preview.png'), png);
+  png = await renderView(activeInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'love-table-preview.png'), png);
 
   const resultInput = {
     ...activeInput, subtitle: '整场结算 · 双方完整牌面', quote: '全爱玩家赢得比赛，返还两倍入场费。',
@@ -1041,7 +1092,7 @@ test('爱赢一切可渲染菜单、进行中牌桌、完整摊牌结算与图�
       ranking: [{ rank: 1, name: '全爱玩家', chips: 26, roundsWon: 4, affectionDelta: 5, coinReward: 200 }, { rank: 2, name: '骗子持有者', chips: 14, roundsWon: 2, affectionDelta: -10 }], help: ['再输入 .爱赢一切 返回菜单']
     }
   };
-  png = await renderView(resultInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'love-result-preview.png'), png);
+  png = await renderView(resultInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'love-result-preview.png'), png);
 
   const tutorialInput = {
     kind: 'love', title: '爱赢一切 · 完整教程', subtitle: '第 3/4 页 · 私人骗子与公共骗子', quote: '骗子牌越自由，暴露后的风险也越高。',
@@ -1052,7 +1103,7 @@ test('爱赢一切可渲染菜单、进行中牌桌、完整摊牌结算与图�
       { title: '公共骗子牌', description: '双方各自指定公共骗子牌为剪刀、石头、布或爱。', tag: '指定' }
     ] }
   };
-  png = await renderView(tutorialInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'love-tutorial-preview.png'), png);
+  png = await renderView(tutorialInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'love-tutorial-preview.png'), png);
 });
 
 test('爱赢一切全押直摊图会标记跳过宣告阶段', async () => {
@@ -1091,7 +1142,7 @@ test('炼金牌桌大手牌双行布局不遮挡本轮已出区域', async () =>
   const image = await loadImage(png);
   assert.equal(image.width, 2400);
   assert.equal(image.height, 1800);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'alchemy-large-hand-preview.png'), png);
+  fs.writeFileSync(path.join(previewDir, 'alchemy-large-hand-preview.png'), png);
 });
 
 test('炼金牌桌清池事件通过规范化并仅炼金场景使用双倍画布', async () => {
@@ -1109,7 +1160,7 @@ test('古墓夺宝菜单、五宝轮抽与三重诅咒总榜使用专用图片�
     tombScene: { mode: 'menu', format: 'normal', formatName: '玩法选择', gameNo: 0, maxGames: 1, round: 0, maxRounds: 8, lastAction: '每轮五件宝物，四人各取一件。', help: ['.古墓 人机 常规 / 耐久', '.古墓 开房 常规 / 耐久', '.古墓 教程 1'] }
   };
   let normalized = normalizeView(menuInput); assert.equal(normalized.tombScene.mode, 'menu'); assert.equal(normalized.tombScene.maxRounds, 8);
-  let png = await renderView(menuInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'tomb-menu-preview.png'), png);
+  let png = await renderView(menuInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'tomb-menu-preview.png'), png);
 
   const treasures = [
     ['暮金法老冠', 'crown', '传世', 4, 5, 0, 25], ['夜咒黑钻', 'gem', '传世', 1, 0, 4, 22],
@@ -1128,7 +1179,7 @@ test('古墓夺宝菜单、五宝轮抽与三重诅咒总榜使用专用图片�
   };
   normalized = normalizeView(draftInput); assert.equal(normalized.tombScene.treasures.length, 5); assert.equal(normalized.tombScene.players.length, 4); assert.equal(normalized.tombScene.treasures[3].scarabs, 0); assert.equal(normalized.tombScene.treasures[3].magic, 2);
   assert.equal(normalized.tombScene.treasures[1].claimedByName, '姜修泽'); assert.equal(normalized.tombScene.treasures[2].effectText, '下一轮高价值宝物更易出现');
-  png = await renderView(draftInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'tomb-table-preview.png'), png);
+  png = await renderView(draftInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'tomb-table-preview.png'), png);
 
   const resultInput = {
     ...draftInput, title: '古墓夺宝 · 耐久局', subtitle: '最终审判完成', quote: '累计带出价值决定最终名次。',
@@ -1147,16 +1198,16 @@ test('古墓夺宝菜单、五宝轮抽与三重诅咒总榜使用专用图片�
       ]
     }
   };
-  png = await renderView(resultInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'tomb-result-preview.png'), png);
+  png = await renderView(resultInput); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'tomb-result-preview.png'), png);
 });
 
 test('恶魔轮盘赌模式百科与实战盘面使用专用图片场景', async () => {
   const menu = { kind: 'demon', title: '恶魔轮盘赌', subtitle: '道具与符文百科', quote: '选择模式后创建房间。', demonScene: { mode: 'menu', menuTab: 'wiki', modes: [{ name: '经典', hp: [4, 4], desc: '标准规则，一切以此为基础。' }, { name: '薛定谔', hp: [5, 5], desc: '类似道具模式，但会有更多意外情况发生。' }], items: [{ name: '放大镜', desc: '查看当前子弹虚实，持续到开枪' }], runes: [{ name: '不死图腾', desc: '护身符破碎时血量+2' }] } };
   let normalized = normalizeView(menu); assert.equal(normalized.demonScene.mode, 'menu'); assert.equal(normalized.demonScene.menuTab, 'wiki'); assert.equal(normalized.demonScene.modes.length, 2); assert.equal(normalized.demonScene.runes[0].desc, '护身符破碎时血量+2');
-  let png = await renderView(menu); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'demon-wiki-preview.png'), png);
+  let png = await renderView(menu); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'demon-wiki-preview.png'), png);
   const botLogs = Array.from({ length: 18 }, (_, index) => `骰娘第${index + 1}步：${index % 2 ? '向恶魔测试员开枪' : '使用公开道具'}`);
   const table = { kind: 'demon', title: '恶魔轮盘赌 · 薛定谔', subtitle: '第3轮 · 当前：恶魔测试员', quote: '所有玩家的道具均为公开信息。', demonScene: { mode: 'playing', roomId: '3141', modeKey: '薛定谔', round: 3, turn: '恶魔测试员', shells: [1, 0, 1, 0], shellCount: 4, shellLive: 2, shellBlank: 2, glassActive: true, glassResult: '实弹', logTitle: '本次人机行动', rules: '类似道具模式，但会有更多意外情况发生。', players: [{ index: 1, name: '恶魔测试员', hp: 4, maxHp: 5, amulets: 1, items: ['放大镜', '锯子'], runes: ['清霜剑', '魔弹', '小丑牌'], current: true, dead: false, damage: 3, kills: 1 }, { index: 2, name: '骰娘', hp: 2, maxHp: 5, amulets: 0, items: ['花生', '香烟', '牛奶', '扑克', '红牛', '转盘', '巧克力'], runes: ['清霜剑', '魔弹', '小丑牌'], current: false, dead: false, damage: 1, kills: 0 }], logs: botLogs } };
-  normalized = normalizeView(table); assert.equal(normalized.demonScene.players.length, 2); assert.deepEqual(normalized.demonScene.players[1].items, ['花生', '香烟', '牛奶', '扑克', '红牛', '转盘', '巧克力']); assert.equal(normalized.demonScene.logs.length, 18); assert.equal(normalized.demonScene.logTitle, '本次人机行动'); assert.deepEqual(normalized.demonScene.shells, [1, 0, 1, 0]); assert.equal(normalized.demonScene.glassActive, true); assert.equal(normalized.demonScene.glassResult, '实弹'); png = await renderView(table); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'demon-table-preview.png'), png);
+  normalized = normalizeView(table); assert.equal(normalized.demonScene.players.length, 2); assert.deepEqual(normalized.demonScene.players[1].items, ['花生', '香烟', '牛奶', '扑克', '红牛', '转盘', '巧克力']); assert.equal(normalized.demonScene.logs.length, 18); assert.equal(normalized.demonScene.logTitle, '本次人机行动'); assert.deepEqual(normalized.demonScene.shells, [1, 0, 1, 0]); assert.equal(normalized.demonScene.glassActive, true); assert.equal(normalized.demonScene.glassResult, '实弹'); png = await renderView(table); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'demon-table-preview.png'), png);
 });
 
 test('赏金对决图片显示等级、地图事件与可见怪物AI情报', async () => {
@@ -1171,28 +1222,144 @@ test('赏金对决图片显示等级、地图事件与可见怪物AI情报', asy
     events: [{ type: 'relic', name: '猎人遗物', pos: 'G7', state: 'active' }], monsters: [{ type: 'hound', name: '血猎犬', pos: 'H7', hp: 55, maxHp: 105, status: '追踪' }], publicEvents: ['其他猎人向远处开火'], ownLogs: ['受到怪物伤害（撕咬）：血猎犬造成48伤害，并附加流血。', '持续伤害（流血）：血猎犬造成10伤害。'], ownActions: [], help: ['.赏金 行动 移动C4|侦查'] };
   const normalized = normalizeView({ kind: 'bounty', title: '赏金对决', bountyScene: scene }); assert.equal(normalized.bountyScene.players[0].level, 3); assert.equal(normalized.bountyScene.cells[81].eventMarker, '特'); assert.equal(normalized.bountyScene.cells[98].enemyCount, 1); assert.equal(normalized.bountyScene.monsters[0].type, 'hound'); assert.deepEqual(normalized.bountyScene.clues, ['D4', 'G7', 'J10']); assert.deepEqual(normalized.bountyScene.bossArea, bossArea); assert.equal(normalized.bountyScene.cells.filter((cell) => cell.clue).length, 3); assert.equal(normalized.bountyScene.cells.filter((cell) => cell.bossArea).length, 9); assert.deepEqual(normalized.bountyScene.ownLogs, scene.ownLogs);
   const bountyBlock = source.slice(source.indexOf('function drawBountyScene('), source.indexOf('function drawWorkScene(')); assert.match(bountyBlock, /scene\.ownLogs/); assert.match(bountyBlock, /我的战报/); assert.doesNotMatch(bountyBlock, /scene\.publicEvents/);
-  const png = await renderView({ kind: 'bounty', title: '赏金对决', subtitle: '事件与怪物阶段', quote: '私人战术图：幽暗视界已生效。', bountyScene: scene }); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'bounty-events-preview.png'), png);
+  const png = await renderView({ kind: 'bounty', title: '赏金对决', subtitle: '事件与怪物阶段', quote: '私人战术图：幽暗视界已生效。', bountyScene: scene }); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'bounty-events-preview.png'), png);
   const image = await loadImage(png); const canvas = createCanvas(image.width, image.height); const context = canvas.getContext('2d'); context.drawImage(image, 0, 0); const markerPixel = context.getImageData(306, 419, 1, 1).data;
   assert.ok(markerPixel[0] < 130 && markerPixel[1] > 190 && markerPixel[2] > 170, 'Boss范围标题不能覆盖自身的青绿色位置标记');
   const resultPng = await renderView({ kind: 'bounty', title: '赏金对决', subtitle: '撤离结算', quote: '雾散了，带着赏金活着离开。', bountyScene: { ...scene, mode: 'finished', round: 18, players: scene.players.map((player, index) => ({ ...player, status: index === 0 ? '赏金撤离' : '未能撤离', bounty: index === 0 })) } });
   assert.ok(resultPng.length > 50_000);
   assert.notEqual(require('node:crypto').createHash('sha256').update(resultPng).digest('hex'), require('node:crypto').createHash('sha256').update(png).digest('hex'));
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'bounty-result-preview.png'), resultPng);
+  fs.writeFileSync(path.join(previewDir, 'bounty-result-preview.png'), resultPng);
   const soloScene = { ...scene, mode: 'playing', players: [{ ...scene.players[0], pos: 'C4', hp: 150, maxHp: 150, stamina: 3, weapon: '和平使者左轮', ammo: 6, reserve: 18, items: ['急救包', '猎刀'] }] };
   const soloNormalized = normalizeView({ kind: 'bounty', title: '赏金对决', bountyScene: soloScene });
   assert.equal(soloNormalized.bountyScene.players.length, 1);
   assert.equal(soloNormalized.bountyScene.players[0].pos, 'C4');
   const soloPng = await renderView({ kind: 'bounty', title: '赏金对决 · 单排PvE', subtitle: '私人战术图', quote: 'Bot位置隐藏；你的猎人已装备基础武器和道具。', bountyScene: soloScene });
   assert.ok(soloPng.length > 50_000);
-  fs.writeFileSync(path.join(__dirname, '..', 'docs', 'bounty-solo-preview.png'), soloPng);
+  fs.writeFileSync(path.join(previewDir, 'bounty-solo-preview.png'), soloPng);
 });
 
 test('赏金仓库居中展示且武器道具库使用分页表格', async () => {
   const warehouse = { kind: 'bounty', title: '赏金对决 · 猎人仓库', subtitle: '第1/1页 · 共2名猎人 · 当前余额500游戏币', quote: '', bountyScene: { mode: 'menu', menuMode: 'warehouse', menuTitle: '猎人仓库', menuNotice: '发送“.赏金 选择猎人 序号”切换当前猎人。', menuPage: 1, menuTotal: 1, menuEntries: [{ title: '1. 荒野新手', tag: '当前猎人', detail: 'HP 150/150 · 技能点5 · 和平使者左轮', extra: '道具：急救包、猎刀 · 特质：无', selected: true }, { title: '2. 夜行者', tag: 'Lv2', detail: 'HP 100/150 · 技能点6 · 莫辛91', extra: '道具：治疗针剂 · 特质：轻步' }] } };
-  let png = await renderView(warehouse); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'bounty-warehouse-preview.png'), png);
+  let png = await renderView(warehouse); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'bounty-warehouse-preview.png'), png);
   const weaponRows = Array.from({ length: 10 }, (_, index) => [String(index + 1), `测试武器${index + 1}`, index < 4 ? '短' : '长', String(60 + index * 5), '6/18', '67/79', '2', '1', String(35 + index * 10), '单动；逐发+2']);
   const weapon = { kind: 'bounty', title: '赏金对决 · 武器库', subtitle: '第1/4页', quote: '命中率栏为腰射/瞄准。', tutorial: { layout: 'table', page: 1, total: 4, columns: [['序', 42], ['武器', 160], ['弹', 46], ['伤害', 58], ['弹仓/备弹', 82], ['腰/瞄', 76], ['距', 44], ['格', 42], ['价格', 60], ['射击与装填', 190]], rows: weaponRows } };
-  const normalized = normalizeView(weapon); assert.equal(normalized.tutorial.layout, 'table'); assert.equal(normalized.tutorial.rows.length, 10); png = await renderView(weapon); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'bounty-weapon-table-preview.png'), png);
+  const normalized = normalizeView(weapon); assert.equal(normalized.tutorial.layout, 'table'); assert.equal(normalized.tutorial.rows.length, 10); png = await renderView(weapon); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'bounty-weapon-table-preview.png'), png);
   const item = { kind: 'bounty', title: '赏金对决 · 道具库', subtitle: '第1/2页', quote: '每名猎人最多携带4件道具。', tutorial: { layout: 'table', page: 1, total: 2, columns: [['序', 48], ['道具', 190], ['类别', 90], ['伤害/轻重击', 130], ['价格', 74], ['效果', 445]], rows: Array.from({ length: 8 }, (_, index) => [String(index + 1), `测试道具${index + 1}`, index < 3 ? '治疗' : '爆炸', index < 3 ? '—' : '180/90/30', String(20 + index * 10), '用于测试中央表格中的较长效果说明']) } };
-  png = await renderView(item); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(__dirname, '..', 'docs', 'bounty-item-table-preview.png'), png);
+  png = await renderView(item); assert.ok(png.length > 50_000); fs.writeFileSync(path.join(previewDir, 'bounty-item-table-preview.png'), png);
 });
+
+test('好感度商店场景可渲染并生成精美商品画报', async () => {
+  const storeInput = {
+    kind: 'store',
+    title: '🛒 骰娘好感商城 · LogAI 专区',
+    subtitle: '测试玩家 · 游戏币: 1250 · 好感: 520 (契约)',
+    quote: '在LogAI分析时附带模型代号即可调用；购买商品还可获得骰娘好感加持！',
+    storeScene: {
+      user: {
+        name: '测试玩家',
+        coins: 1250,
+        affection: 520,
+        relationName: '契约',
+        relationColor: '#f472b6'
+      },
+      models: [
+        { index: 1, code: 'deepseek', modelName: 'DeepSeek-V3', price: 100, affection: 5, owned: 3 },
+        { index: 2, code: 'claude', modelName: 'Claude 3.5 Sonnet', price: 300, affection: 15, owned: 1 },
+        { index: 3, code: 'gpt4', modelName: 'GPT-4o', price: 300, affection: 15, owned: 0 },
+        { index: 4, code: 'gemini', modelName: 'Gemini 2.5 Flash', price: 150, affection: 8, owned: 2 }
+      ],
+      promptItem: {
+        code: '提示词',
+        name: '额外编写配置提示词',
+        price: 200,
+        affection: 10,
+        owned: 5,
+        desc: '突破每日1次自定义提示词创建上限，超出后自动消耗此配额'
+      },
+      instructions: [
+        '• 选购指令: .yan 购买 <代号|提示词> [数量]  (亦支持快捷指令 .购买，如: .yan 购买 deepseek 3)',
+        '• 智能调用: 在 LogAI 战报分析或角色扮演时附带代号即可自动切换 (如: .logai deepseek <链接>)',
+        '• 好感加持: 每次购买大模型或提示词均可实时获得骰娘好感加持，好感越高关系越亲密！'
+      ]
+    }
+  };
+
+  const normalized = normalizeView(storeInput);
+  assert.ok(normalized.storeScene);
+  assert.equal(normalized.storeScene.user.name, '测试玩家');
+  assert.equal(normalized.storeScene.user.coins, 1250);
+  assert.equal(normalized.storeScene.models.length, 4);
+  assert.equal(normalized.storeScene.promptItem.owned, 5);
+
+  const png = await renderView(storeInput);
+  assert.ok(png.length > 50_000, 'PNG buffer should be substantial');
+  const image = await loadImage(png);
+  assert.equal(image.width, 1200);
+  assert.equal(image.height, 900);
+  fs.writeFileSync(path.join(previewDir, 'store-preview.png'), png);
+});
+
+test('好感度商店多页模型（第2页）正确渲染且带有翻页指示', async () => {
+  const storeInput = {
+    kind: 'store',
+    title: '🛒 骰娘好感商城 · LogAI 专区',
+    subtitle: '测试玩家 · 游戏币: 1250 · 好感: 520 (契约) · 第 2/2 页',
+    quote: '在LogAI分析时附带模型代号即可调用；购买商品还可获得骰娘好感加持！',
+    storePage: 2,
+    storeTotalPages: 2,
+    storeScene: {
+      user: { name: '测试玩家', coins: 1250, affection: 520, relationName: '契约', relationColor: '#f472b6' },
+      page: 2,
+      totalPages: 2,
+      totalModels: 8,
+      models: [
+        { index: 7, code: 'glm4', modelName: 'GLM-4-Plus', price: 150, affection: 8, owned: 1 },
+        { index: 8, code: 'minimax', modelName: 'MiniMax-ABAB-6.5', price: 100, affection: 5, owned: 0 }
+      ],
+      promptItem: { code: '提示词', name: '额外编写配置提示词', price: 200, affection: 10, owned: 5, desc: '突破每日1次自定义提示词创建上限' },
+      instructions: ['• 选购指令: .yan 购买 <代号|提示词> [数量]']
+    }
+  };
+
+  const normalized = normalizeView(storeInput);
+  assert.ok(normalized.storeScene);
+  assert.equal(normalized.storeScene.page, 2);
+  assert.equal(normalized.storeScene.totalPages, 2);
+  assert.equal(normalized.storeScene.models[0].index, 7);
+
+  const png = await renderView(storeInput);
+  assert.ok(png.length > 50_000, 'PNG buffer should be substantial');
+  const image = await loadImage(png);
+  assert.equal(image.width, 1200);
+  assert.equal(image.height, 900);
+});
+
+test('全系统游戏矩阵帮助导航卡片可渲染1200x900并规范化六大分类', async () => {
+  const helpInput = {
+    kind: 'help',
+    title: '骰娘好感度 · 小游戏合集导航',
+    subtitle: '全功能速查指引 · 模拟经营 · 经典棋牌 · 休闲博彩 · 探险解谜 · 互动养成',
+    helpScene: {
+      userName: '测试探险家',
+      coins: 5200,
+      affection: 888,
+      tip: '所有游戏均支持「.入口」直接发起，亦可使用「.yan 入口」'
+    }
+  };
+
+  const normalized = normalizeView(helpInput);
+  assert.ok(normalized.helpScene);
+  assert.equal(normalized.helpScene.userName, '测试探险家');
+  assert.equal(normalized.helpScene.coins, 5200);
+  assert.equal(normalized.helpScene.categories.length, 6);
+  assert.equal(normalized.helpScene.categories[0].title, '庄园生态');
+
+  const png = await renderView(helpInput);
+  assert.ok(png.length > 50_000, 'PNG buffer should be substantial');
+  const image = await loadImage(png);
+  assert.equal(image.width, 1200);
+  assert.equal(image.height, 900);
+});
+
+
+

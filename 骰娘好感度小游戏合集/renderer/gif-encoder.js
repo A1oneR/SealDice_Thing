@@ -9,11 +9,12 @@
  * 3. 规范的 Netscape 2.0 循环扩展与标准 LZW 压缩编码，兼容所有主流客户端与 QQ 图片查看器。
  */
 class GifEncoder {
-  constructor(width, height) {
+  constructor(width, height, { deltaFrames = false } = {}) {
     this.width = Math.max(1, Math.floor(width));
     this.height = Math.max(1, Math.floor(height));
     this.frames = [];
     this.loopCount = 0; // 0 = 循环播放
+    this.deltaFrames = deltaFrames;
   }
 
   setRepeat(loop = 0) {
@@ -73,15 +74,18 @@ class GifEncoder {
     }
 
     // 4. 逐帧编码
+    let previous = null;
     for (const frame of this.frames) {
-      const { palette, indexedPixels } = this.quantize(frame.data);
+      const region = this.deltaFrames && previous ? this.changedRegion(frame.data, previous) : { data: frame.data, x: 0, y: 0, width: this.width, height: this.height };
+      const { palette, indexedPixels } = this.quantize(region.data);
+      previous = frame.data;
 
       // 图形控制扩展 (GCE: Graphic Control Extension)
       const gce = Buffer.alloc(8);
       gce[0] = 0x21; // 扩展引导符
       gce[1] = 0xf9; // GCE 标识
       gce[2] = 0x04; // 块大小 4
-      gce[3] = 0x08; // 处置方式: 2 (Restore to background), 不使用透明色
+      gce[3] = this.deltaFrames ? 0x04 : 0x08; // Delta frames retain the previous canvas (disposal 1).
       gce.writeUInt16LE(frame.delay, 4); // 帧延迟（16位整数，最大可达 655.35 秒）
       gce[6] = 0x00; // 透明色索引
       gce[7] = 0x00; // 块终止符
@@ -90,10 +94,10 @@ class GifEncoder {
       // 图像描述块 (Image Descriptor)
       const id = Buffer.alloc(10);
       id[0] = 0x2c; // 图像标识符
-      id.writeUInt16LE(0, 1); // 偏移 X
-      id.writeUInt16LE(0, 3); // 偏移 Y
-      id.writeUInt16LE(this.width, 5); // 宽度
-      id.writeUInt16LE(this.height, 7); // 高度
+      id.writeUInt16LE(region.x, 1);
+      id.writeUInt16LE(region.y, 3);
+      id.writeUInt16LE(region.width, 5);
+      id.writeUInt16LE(region.height, 7);
       id[9] = 0x87; // 0b10000111: 启用局部调色板，大小 256 色 (2^(7+1))
       chunks.push(id);
 
@@ -109,6 +113,19 @@ class GifEncoder {
     chunks.push(Buffer.from([0x3b]));
 
     return Buffer.concat(chunks);
+  }
+
+  changedRegion(current, previous) {
+    let left=this.width,top=this.height,right=-1,bottom=-1;
+    for(let y=0;y<this.height;y++)for(let x=0;x<this.width;x++){
+      const i=(y*this.width+x)*4;
+      if(current[i]!==previous[i]||current[i+1]!==previous[i+1]||current[i+2]!==previous[i+2]||current[i+3]!==previous[i+3]){left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);}
+    }
+    // Identical terminal frames still carry their delay using a one-pixel update.
+    if(right<0){left=top=right=bottom=0;}
+    const width=right-left+1,height=bottom-top+1,data=new Uint8ClampedArray(width*height*4);
+    for(let y=0;y<height;y++){const start=((top+y)*this.width+left)*4;data.set(current.subarray(start,start+width*4),y*width*4);}
+    return {data,x:left,y:top,width,height};
   }
 
   /**

@@ -1,0 +1,21 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {createRulesRuntime}=require('../renderer/source_rules_runtime'),{createEstateEngine}=require('../renderer/estate_source_engine');
+test('庄园两项里程碑按真实地块、收获和租金统计，重启不会丢失或重复计数',async t=>{
+  const now=Date.UTC(2026,9,11,4),runtime=createRulesRuntime({now,random:()=>0.5}),api=runtime.api;
+  const p=JSON.parse(JSON.stringify(runtime.seedProfile({id:'milestone-real',name:'庄园验证'},{coins:100000})));
+  assert.equal(api.isMilestoneUnlocked(p,'estate_grand_property'),false);assert.equal(api.isMilestoneUnlocked(p,'estate_nature_pastoral'),false);
+  p.estate.estate.unlockedPlots=3;p.estate.estate.plots=Array.from({length:3},(_,i)=>({id:i+1,buildingId:api.BUILDINGS_DEF[0].id,stars:4,lastCollectTime:now-10*3600000}));
+  assert.equal(api.getMilestoneProgress(p,'estate_grand_property').conditions[0].current,12);
+  assert.equal(api.isMilestoneUnlocked(p,'estate_grand_property'),true);
+  p.estate.farm.totalHarvests=99;p.estate.farm.plots[0]={...p.estate.farm.plots[0],cropId:'wheat',plantTime:now-3600000,matureTime:now-1000,yield:20};
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'milestone-real-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));const profiles=new Map([[p.id,p]]),opts={profiles,dataDir:dir,clock:()=>now,random:()=>0.5,save(){}};let engine=createEstateEngine(opts);
+  await engine.run(p.id,'farm',['收获','1'],{requestId:'harvest-once-0001'});
+  assert.equal(profiles.get(p.id).estate.farm.totalHarvests,100);assert.equal(api.isMilestoneUnlocked(profiles.get(p.id),'estate_nature_pastoral'),true);
+  await engine.run(p.id,'farm',['收获','1'],{requestId:'harvest-once-0001'});assert.equal(profiles.get(p.id).estate.farm.totalHarvests,100);
+  const collect=await engine.run(p.id,'housing',['收租'],{requestId:'collect-once-0001'});assert.ok(collect.profile.estate.estate.totalRentCollected>0);const rent=collect.profile.estate.estate.totalRentCollected;
+  engine=createEstateEngine(opts);await engine.run(p.id,'housing',['收租'],{requestId:'collect-once-0001'});assert.equal(profiles.get(p.id).estate.estate.totalRentCollected,rent);
+  const saved=api.normalizeEstateData(profiles.get(p.id).estate);assert.equal(saved.farm.totalHarvests,100);assert.equal(saved.estate.totalRentCollected,rent);
+  const lot={protected:false,storedAt:now},owner=profiles.get(p.id);assert.equal(api.warehouseLotPrice(lot,50,100,now,owner.estate,owner),101);
+  const view=(await engine.run(p.id)).state;assert.equal(view.personal.relation.name,api.relation(owner.affection).name);
+});

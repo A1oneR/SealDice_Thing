@@ -1,0 +1,31 @@
+# FRP Client Configuration for Mainland China Windows NAT Server
+# For connecting to the Hong Kong Ubuntu 24.04 Public Server
+
+# 使用香港服务器真实公网 IP 直连，彻底规避 DNS 劫持与 Clash Fake-IP (198.18.x.x) 代理死锁
+serverAddr = "64.90.11.171"
+serverPort = 7000
+auth.method = "token"
+auth.token = "AirSomethingSpecial2026"
+
+# Transport optimization: Enable compression and TLS encryption
+transport.tcpMux = true
+transport.tls.enable = true
+transport.heartbeatInterval = 30
+transport.heartbeatTimeout = 90
+
+# Expose local Estate/Tabletop Web Console & API (Port 3891) to Hong Kong Server
+[[proxies]]
+name = "sealdice_web_console"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 3891
+remotePort = 13891
+transport.useCompression = true  # ✅ 正确写法
+
+# Expose SealDice Core Web UI (Port 3211) if remote management is desired
+# [[proxies]]
+# name = "sealdice_admin_ui"
+# type = "tcp"
+# localIP = "127.0.0.1"
+# localPort = 3211
+# remotePort = 13211

@@ -1,0 +1,1384 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>赛博斗蛐蛐 · 跨维战术观战台</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg-canvas: #07080a;
+      --bg-surface: #0d1016;
+      --bg-elevated: #131822;
+      --bg-inset: #090b0f;
+      --hairline: #232834;
+      --hairline-strong: rgba(255, 255, 255, 0.16);
+      --ink: #f4f4f6;
+      --body: #cfd4de;
+      --mute: #8e96a6;
+      --red: #ff6b6b;
+      --red-soft: rgba(255, 107, 107, 0.14);
+      --red-border: rgba(255, 107, 107, 0.36);
+      --blue: #57c1ff;
+      --blue-soft: rgba(87, 193, 255, 0.14);
+      --blue-border: rgba(87, 193, 255, 0.36);
+      --gold: #f5b942;
+      --gold-soft: rgba(245, 185, 66, 0.14);
+      --gold-border: rgba(245, 185, 66, 0.36);
+      --green: #59d499;
+      --green-soft: rgba(89, 212, 153, 0.14);
+      --violet: #b98cff;
+      --violet-soft: rgba(185, 140, 255, 0.14);
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      --radius-card: 12px;
+      --radius-ctrl: 8px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    ::selection {
+      background: rgba(87, 193, 255, 0.28);
+      color: var(--ink);
+    }
+
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: var(--bg-inset); }
+    ::-webkit-scrollbar-thumb {
+      background: #2b3240;
+      border-radius: 999px;
+      border: 2px solid var(--bg-inset);
+    }
+    ::-webkit-scrollbar-thumb:hover { background: #3b4456; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-canvas);
+      color: var(--body);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .num { font-variant-numeric: tabular-nums; }
+
+    button, input {
+      font: inherit;
+      color: inherit;
+    }
+
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 0 14px;
+      border-radius: var(--radius-ctrl);
+      border: 1px solid var(--hairline-strong);
+      background: var(--bg-elevated);
+      color: var(--ink);
+      font-weight: 500;
+      cursor: pointer;
+      transition: background-color 150ms var(--ease-out), border-color 150ms var(--ease-out), transform 120ms var(--ease-out), opacity 150ms var(--ease-out);
+    }
+    button:hover:not(:disabled) {
+      background: #1c2331;
+      border-color: rgba(255, 255, 255, 0.28);
+    }
+    button:active:not(:disabled) { transform: scale(0.97); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button:focus-visible, input:focus-visible, a:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 2px;
+    }
+
+    .btn-primary { background: var(--ink); color: #090b0f; border-color: var(--ink); font-weight: 600; }
+    .btn-primary:hover:not(:disabled) { background: #dde2ec; border-color: #dde2ec; }
+    .btn-red { background: var(--red-soft); border-color: var(--red-border); color: #ffb4b4; font-weight: 600; }
+    .btn-red:hover:not(:disabled) { background: rgba(255, 107, 107, 0.24); border-color: var(--red); color: #fff; }
+    .btn-blue { background: var(--blue-soft); border-color: var(--blue-border); color: #bce6ff; font-weight: 600; }
+    .btn-blue:hover:not(:disabled) { background: rgba(87, 193, 255, 0.24); border-color: var(--blue); color: #fff; }
+    .btn-gold { background: var(--gold-soft); border-color: var(--gold-border); color: #ffe09a; font-weight: 600; }
+    .btn-gold:hover:not(:disabled) { background: rgba(245, 185, 66, 0.24); border-color: var(--gold); color: #fff; }
+    .btn-ghost { background: transparent; border-color: var(--hairline); color: var(--mute); }
+    .btn-ghost:hover:not(:disabled) { color: var(--ink); background: rgba(255, 255, 255, 0.05); }
+
+    input[type="text"], input[type="password"], input[type="number"] {
+      min-height: 38px;
+      padding: 0 12px;
+      border-radius: var(--radius-ctrl);
+      border: 1px solid var(--hairline);
+      background: var(--bg-inset);
+      color: var(--ink);
+      caret-color: var(--blue);
+      transition: border-color 150ms var(--ease-out);
+    }
+    input::placeholder { color: #697283; }
+    input:hover { border-color: #343c4e; }
+    input:focus { border-color: var(--blue); outline: none; }
+
+    a {
+      color: var(--blue);
+      text-decoration: none;
+      text-underline-offset: 3px;
+    }
+    a:hover { text-decoration: underline; }
+
+    [hidden] { display: none !important; }
+
+    .shell {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 16px 20px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 12px;
+      padding: 12px 16px;
+      background: var(--bg-surface);
+      border: 1px solid var(--hairline);
+      border-radius: var(--radius-card);
+    }
+
+    .brand-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 10px;
+    }
+
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0;
+      font-size: clamp(1.1rem, 2.2vw, 1.45rem);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid var(--hairline);
+      background: var(--bg-elevated);
+      color: var(--body);
+      white-space: nowrap;
+    }
+    .pill-live { border-color: rgba(89, 212, 153, 0.36); background: var(--green-soft); color: #9cf0c8; }
+    .pill-warn { border-color: var(--gold-border); background: var(--gold-soft); color: #ffe09a; }
+    .pill-red { border-color: var(--red-border); background: var(--red-soft); color: #ffb4b4; }
+    .pill-blue { border-color: var(--blue-border); background: var(--blue-soft); color: #bce6ff; }
+    .pill-violet { border-color: rgba(185, 140, 255, 0.36); background: var(--violet-soft); color: #dfc7ff; }
+    .pill-gold { border-color: var(--gold-border); background: var(--gold-soft); color: #ffe09a; }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .dot.pulsing { animation: pulse-dot 1.6s var(--ease-out) infinite; }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.8); }
+    }
+
+    .account-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .coin-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--gold-border);
+      background: var(--gold-soft);
+      color: #ffe09a;
+      font-weight: 600;
+      font-size: 12.5px;
+    }
+
+    .panel {
+      background: var(--bg-surface);
+      border: 1px solid var(--hairline);
+      border-radius: var(--radius-card);
+      padding: 14px 16px;
+    }
+
+    .login-drawer {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 14px;
+      align-items: end;
+      background: var(--bg-elevated);
+      border: 1px solid var(--hairline-strong);
+      border-radius: var(--radius-card);
+      padding: 16px;
+      animation: slide-down 180ms var(--ease-out);
+    }
+
+    @keyframes slide-down {
+      from { opacity: 0; transform: translateY(-6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .login-fields {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 10px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .field label {
+      font-size: 12px;
+      color: var(--mute);
+      font-weight: 500;
+    }
+
+    .matchup-banner {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .matchup-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .round-tabs {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .round-tab {
+      min-height: 30px;
+      padding: 0 11px;
+      font-size: 12px;
+      border-radius: 999px;
+      background: var(--bg-inset);
+      border-color: var(--hairline);
+      color: var(--mute);
+    }
+    .round-tab.active {
+      background: var(--ink);
+      color: #090b0f;
+      border-color: var(--ink);
+      font-weight: 600;
+    }
+
+    .odds-grid {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .team-summary {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+    .team-summary.blue { text-align: right; }
+
+    .team-title-row {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+    }
+    .team-summary.blue .team-title-row { justify-content: flex-end; }
+
+    .team-name {
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .team-name.red { color: var(--red); }
+    .team-name.blue { color: var(--blue); }
+
+    .odds-badge {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .team-lineup {
+      font-size: 12.5px;
+      color: var(--mute);
+      overflow-wrap: anywhere;
+    }
+
+    .vs-center {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      min-width: 96px;
+      text-align: center;
+    }
+    .vs-label {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .ratio-label {
+      font-size: 11.5px;
+      color: var(--mute);
+    }
+
+    .prob-track {
+      position: relative;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--blue-border);
+      overflow: hidden;
+    }
+    .prob-fill-red {
+      height: 100%;
+      background: var(--red);
+      transition: width 260ms var(--ease-out);
+    }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(320px, 0.95fr);
+      gap: 14px;
+      align-items: start;
+    }
+
+    .arena-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px;
+    }
+
+    .arena-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .arena-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink);
+      margin: 0;
+    }
+    .arena-sub {
+      font-size: 12.5px;
+      color: var(--mute);
+    }
+
+    .canvas-wrap {
+      position: relative;
+      border-radius: 10px;
+      border: 1px solid var(--hairline);
+      background: #0b0e14;
+      overflow: hidden;
+    }
+    canvas#arena {
+      position: relative;
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    #arenaTerrain {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .live-ticker {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--hairline);
+      background: var(--bg-inset);
+      font-size: 12.5px;
+      min-height: 36px;
+      color: var(--body);
+      overflow-wrap: anywhere;
+    }
+
+    .arena-legend {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      font-size: 11.5px;
+      color: var(--mute);
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .legend-swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+    }
+
+    .bet-dock {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--hairline);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+
+    .bet-dock-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .bet-dock-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink);
+      margin: 0;
+    }
+
+    .chip-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .chip-btn {
+      min-height: 34px;
+      padding: 0 11px;
+      font-size: 12.5px;
+      background: var(--bg-inset);
+      border-color: var(--hairline);
+    }
+    .chip-btn.selected {
+      border-color: var(--gold);
+      background: var(--gold-soft);
+      color: #ffe09a;
+    }
+
+    .bet-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .bet-controls input[type="number"] {
+      width: 128px;
+    }
+
+    .feedback {
+      font-size: 12.5px;
+      padding: 8px 11px;
+      border-radius: var(--radius-ctrl);
+      border: 1px solid var(--hairline);
+      background: var(--bg-inset);
+      color: var(--body);
+    }
+    .feedback.error {
+      border-color: var(--red-border);
+      background: var(--red-soft);
+      color: #ffc2c2;
+    }
+    .feedback.ok {
+      border-color: rgba(89, 212, 153, 0.36);
+      background: var(--green-soft);
+      color: #b4f5d5;
+    }
+
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .mobile-tabs {
+      display: none;
+    }
+
+    .section-title {
+      margin: 0 0 10px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .units-split {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 8px;
+    }
+
+    .unit-card {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 9px 11px;
+      border-radius: 9px;
+      border: 1px solid var(--hairline);
+      background: var(--bg-inset);
+      transition: border-color 150ms var(--ease-out), opacity 180ms var(--ease-out);
+    }
+    .unit-card.red { border-color: rgba(255, 107, 107, 0.24); }
+    .unit-card.blue { border-color: rgba(87, 193, 255, 0.24); }
+    .unit-card.down { opacity: 0.48; }
+
+    .unit-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .unit-id-name {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+      color: var(--ink);
+      min-width: 0;
+      font-size: 13px;
+    }
+    .unit-id-name span:last-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .unit-tag {
+      font-size: 10.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .unit-tag.red { background: var(--red-soft); color: var(--red); }
+    .unit-tag.blue { background: var(--blue-soft); color: var(--blue); }
+
+    .hp-track {
+      height: 5px;
+      border-radius: 999px;
+      background: #1b2230;
+      overflow: hidden;
+    }
+    .hp-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 160ms var(--ease-out);
+    }
+    .hp-fill.red { background: var(--red); }
+    .hp-fill.blue { background: var(--blue); }
+
+    .unit-traits {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--mute);
+    }
+    .trait-chip {
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--hairline);
+    }
+    .trait-chip.spell {
+      color: #dfc7ff;
+      border-color: rgba(185, 140, 255, 0.3);
+      background: var(--violet-soft);
+    }
+
+    .log-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      max-height: 290px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .log-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: var(--bg-inset);
+      border: 1px solid var(--hairline);
+      font-size: 12.5px;
+      line-height: 1.45;
+      overflow-wrap: anywhere;
+    }
+    .log-tick {
+      font-size: 11px;
+      color: var(--mute);
+      min-width: 36px;
+      padding-top: 1px;
+    }
+    .log-badge {
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .log-badge.hit { background: var(--red-soft); color: #ffb4b4; }
+    .log-badge.spell { background: var(--violet-soft); color: #dfc7ff; }
+    .log-badge.heal { background: var(--green-soft); color: #9cf0c8; }
+    .log-badge.counter { background: var(--gold-soft); color: #ffe09a; }
+    .log-badge.dodge { background: var(--bg-elevated); color: var(--mute); }
+    .log-badge.control { background: var(--blue-soft); color: #bce6ff; }
+
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+    }
+
+    .settlement-cols {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .rank-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .rank-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      background: var(--bg-inset);
+      border: 1px solid var(--hairline);
+      font-size: 12.5px;
+    }
+
+    .fairness-box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12.5px;
+    }
+    .hash-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      background: var(--bg-inset);
+      border: 1px solid var(--hairline);
+      color: var(--body);
+      word-break: break-all;
+    }
+
+    .replay-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .gif-preview {
+      margin-top: 10px;
+      border-radius: 8px;
+      border: 1px solid var(--hairline);
+      background: var(--bg-inset);
+      padding: 8px;
+    }
+    .gif-preview img {
+      display: block;
+      width: 100%;
+      height: auto;
+      border-radius: 6px;
+    }
+
+    @media (max-width: 1024px) {
+      .workspace { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 768px) {
+      .shell { padding: 10px 10px 24px; gap: 10px; }
+      .topbar { padding: 10px 12px; gap: 8px; }
+      .panel { padding: 12px; }
+      .arena-panel { padding: 10px; gap: 8px; }
+      .arena-legend { display: none; }
+      .matchup-banner { gap: 8px; }
+      .odds-grid {
+        grid-template-columns: 1fr auto 1fr;
+        gap: 8px;
+      }
+      .team-lineup { display: none; }
+      body[data-phase="betting"] .team-lineup,
+      body[data-phase="registration"] .team-lineup { display: block; }
+      body[data-phase="battle"] .bet-dock { order: 5; }
+      .units-split { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+      .unit-card { padding: 8px; }
+      .settlement-cols { grid-template-columns: 1fr; }
+      .login-drawer { grid-template-columns: 1fr; }
+      .mobile-tabs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px;
+      }
+      .mobile-tab-btn {
+        min-height: 38px;
+        font-size: 13px;
+        background: var(--bg-inset);
+        border-color: var(--hairline);
+        color: var(--mute);
+      }
+      .mobile-tab-btn.active {
+        background: var(--ink);
+        color: #090b0f;
+        border-color: var(--ink);
+        font-weight: 600;
+      }
+      .sidebar[data-mobile-tab="log"] #unitsCard { display: none; }
+      .sidebar[data-mobile-tab="units"] #logCard { display: none; }
+      button { min-height: 42px; }
+      .round-tab, .chip-btn { min-height: 36px; }
+      .bet-controls input[type="number"] { flex: 1; min-width: 110px; min-height: 42px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+    .personal-cricket {
+      padding: 18px;
+      background: linear-gradient(105deg, #101d2bf5 10%, #101d2bad 100%), url('/estate/cricket/arena.webp') center 42% / cover;
+    }
+    .personal-cricket h2 { margin: 0 0 12px; font-size: 1.25rem; }
+    .personal-cricket dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 0; }
+    .personal-cricket dl div { padding: 8px 10px; border-radius: 8px; background: #101d2bbd; }
+    .personal-cricket dt { font-size: .82rem; }
+    .personal-cricket dd { margin: 3px 0 0; font-size: 1.2rem; font-weight: 700; }
+    .personal-cricket .net-gain { color: var(--green); overflow-wrap: anywhere; }
+    .personal-cricket .net-loss { color: var(--red); overflow-wrap: anywhere; }
+    .personal-cricket ol { padding-left: 1.6rem; margin-bottom: 0; }
+
+    /* Stats & Fun Leaderboards */
+    details.panel > summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      list-style: none;
+    }
+    details.panel > summary::-webkit-details-marker { display: none; }
+    .summary-right {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--mute);
+    }
+
+    .stats-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 8px;
+      margin: 10px 0 12px;
+    }
+    .stats-kpi {
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--bg-inset);
+      border: 1px solid var(--hairline);
+    }
+    .stats-kpi-label { font-size: 11.5px; color: var(--mute); }
+    .stats-kpi-val { margin-top: 2px; font-size: 18px; font-weight: 700; color: var(--ink); }
+
+    .stats-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .stats-toolbar input[type="search"] {
+      min-height: 34px;
+      padding: 0 10px;
+      border-radius: var(--radius-ctrl);
+      border: 1px solid var(--hairline);
+      background: var(--bg-inset);
+      color: var(--ink);
+      min-width: 170px;
+      flex: 1 1 180px;
+      max-width: 260px;
+    }
+    .stats-filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .sort-pill {
+      min-height: 30px;
+      padding: 0 10px;
+      font-size: 12px;
+      border-radius: 999px;
+      background: var(--bg-inset);
+      border: 1px solid var(--hairline);
+      color: var(--mute);
+    }
+    .sort-pill.active {
+      background: var(--blue-soft);
+      border-color: var(--blue-border);
+      color: #bce6ff;
+      font-weight: 600;
+    }
+
+    .stats-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .stats-table th {
+      text-align: left;
+      padding: 8px 10px;
+      font-size: 11.5px;
+      color: var(--mute);
+      font-weight: 600;
+      border-bottom: 1px solid var(--hairline-strong);
+      white-space: nowrap;
+    }
+    .stats-table td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--hairline);
+      color: var(--body);
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+    .stats-table tbody tr:hover td {
+      background: rgba(255, 255, 255, 0.025);
+    }
+    .stats-table tbody tr.is-expandable { cursor: pointer; }
+    .map-breakdown-cell {
+      padding: 10px 12px !important;
+      background: var(--bg-inset) !important;
+      white-space: normal !important;
+    }
+    .map-chip-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 8px;
+    }
+    .map-mini-card {
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--hairline);
+      font-size: 11.5px;
+    }
+    .map-mini-bar {
+      height: 4px;
+      border-radius: 999px;
+      background: #1c2432;
+      margin-top: 5px;
+      overflow: hidden;
+    }
+    .map-mini-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--green);
+    }
+
+    .dmg-bar-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dmg-bar-track {
+      width: 54px;
+      height: 5px;
+      border-radius: 999px;
+      background: #1c2432;
+      overflow: hidden;
+    }
+    .dmg-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #ff8b5c, #f5b942);
+      border-radius: 999px;
+    }
+
+    .rating-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 11.5px;
+      border: 1px solid var(--hairline);
+      background: var(--bg-inset);
+      color: var(--mute);
+    }
+    .rating-pill.high {
+      background: var(--gold-soft);
+      border-color: var(--gold-border);
+      color: #ffe09a;
+    }
+    .rating-pill.mid {
+      background: var(--green-soft);
+      border-color: rgba(89, 212, 153, 0.35);
+      color: #9cf0c8;
+    }
+    .rating-pill.low {
+      background: var(--red-soft);
+      border-color: var(--red-border);
+      color: #ffb4b4;
+    }
+    .rating-pill.blue {
+      background: var(--blue-soft);
+      border-color: var(--blue-border);
+      color: #bce6ff;
+    }
+    .rating-pill.purple {
+      background: var(--violet-soft);
+      border-color: rgba(185, 140, 255, 0.36);
+      color: #dfc7ff;
+    }
+
+    .mvp-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 8px;
+      margin: 8px 0 10px;
+    }
+    .mvp-card {
+      padding: 8px 11px;
+      border-radius: 9px;
+      background: var(--bg-inset);
+      border: 1px solid var(--hairline);
+      font-size: 12px;
+    }
+    .mvp-card strong {
+      display: block;
+      margin-top: 2px;
+      font-size: 13.5px;
+      color: var(--ink);
+    }
+
+    .fun-board-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .fun-card {
+      padding: 12px 13px;
+      border-radius: 10px;
+      background: var(--bg-inset);
+      border: 1px solid var(--hairline);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .fun-card-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .fun-card-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+    }
+    .fun-card-sub {
+      font-size: 11.5px;
+      color: var(--mute);
+      line-height: 1.4;
+    }
+    .fun-rank-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .fun-rank-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--bg-elevated);
+      border: 1px solid rgba(255, 255, 255, 0.04);
+      font-size: 12px;
+    }
+    .fun-medal {
+      font-weight: 800;
+      min-width: 22px;
+      color: var(--mute);
+    }
+    .fun-medal.r1 { color: #f5b942; }
+    .fun-medal.r2 { color: #dce3ee; }
+    .fun-medal.r3 { color: #e29d74; }
+    .fun-name {
+      font-weight: 600;
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .fun-metric {
+      text-align: right;
+      flex-shrink: 0;
+    }
+    .fun-metric-main { font-weight: 700; color: var(--green); font-size: 12px; }
+    .fun-metric-sub { font-size: 10.5px; color: var(--mute); }
+  </style>
+</head>
+<body data-phase="loading">
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand-group">
+        <h1 class="brand-title">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 2L19 7v10l-7 5-7-5V7l7-5z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+          赛博斗蛐蛐
+        </h1>
+        <span class="pill" id="modeBadge">单场竞猜</span>
+        <span class="pill pill-violet" id="arenaBadge">等待赛场</span>
+        <span class="pill pill-warn num" id="status" role="status">读取赛事中</span>
+        <span class="pill pill-live" id="connection"><span class="dot pulsing" aria-hidden="true"></span><span id="connText">连接中</span></span>
+      </div>
+
+      <div class="account-bar">
+        <span class="coin-chip num" id="coinBadge" hidden>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 7v10M9 10h6M9 14h6"/>
+          </svg>
+          <span id="playerCoins">0</span> 币
+        </span>
+        <span class="pill" id="playerNamePill" hidden></span>
+        <button type="button" id="personalCricketBtn" class="btn-ghost" aria-controls="personalCricketPanel" aria-expanded="false">我的战绩</button>
+        <button type="button" id="monsterStatsNavBtn" class="btn-ghost" aria-controls="monsterStatsPanel" aria-expanded="false">怪物排行榜</button>
+        <button type="button" id="funBoardsNavBtn" class="btn-ghost" aria-controls="funLeaderboardPanel" aria-expanded="false">趣味榜单</button>
+        <button type="button" id="toggleLoginBtn" class="btn-primary">庄园登录</button>
+        <button type="button" id="logoutBtn" class="btn-ghost" hidden>退出</button>
+      </div>
+    </header>
+
+    <section class="login-drawer" id="loginPanel" hidden aria-label="庄园账号登录">
+      <div class="login-fields">
+        <div class="field">
+          <label for="loginName">庄园登录姓名</label>
+          <input id="loginName" type="text" placeholder="与 QQ 庄园档案一致的姓名" autocomplete="username">
+        </div>
+        <div class="field">
+          <label for="loginCode">2 分钟临时密码（私聊或群内发 .庄园 网页 获取）</label>
+          <input id="loginCode" type="password" placeholder="输入 6 位临时密码" autocomplete="one-time-code">
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" id="loginSubmitBtn" class="btn-primary">登录并同步</button>
+        <button type="button" id="loginCancelBtn" class="btn-ghost">收起</button>
+      </div>
+      <div class="feedback error" id="loginError" hidden style="grid-column:1 / -1"></div>
+    </section>
+
+    <section class="panel personal-cricket" id="personalCricketPanel" hidden aria-labelledby="personalCricketTitle">
+      <h2 id="personalCricketTitle">斗蛐蛐个人战绩</h2>
+      <p id="personalCricketNotice" role="status"></p>
+      <dl id="personalCricketMetrics"></dl>
+      <ol id="personalCricketFavorites" aria-label="最常押注的怪物"></ol>
+    </section>
+
+    <details class="panel" id="monsterStatsPanel">
+      <summary>
+        <span>全服怪物统计与图鉴表现</span>
+        <span class="summary-right" id="monsterStatsSummaryHint">助攻按半个击杀计 · 支持搜索、排序与赛场胜率拆解</span>
+      </summary>
+      <div class="stats-kpi-grid" id="monsterStatsKpis"></div>
+      <div class="stats-toolbar">
+        <input type="search" id="monsterStatsSearch" placeholder="筛选怪物名称或编号…" aria-label="筛选怪物">
+        <div class="stats-filter-row" id="monsterStatsSorts">
+          <button type="button" class="sort-pill active" data-sort="rating">Rating</button>
+          <button type="button" class="sort-pill" data-sort="winRate">胜率</button>
+          <button type="button" class="sort-pill" data-sort="appearances">出场</button>
+          <button type="button" class="sort-pill" data-sort="kills">击杀</button>
+          <button type="button" class="sort-pill" data-sort="kda">KDA</button>
+          <button type="button" class="sort-pill" data-sort="avgDamage">均伤</button>
+          <button type="button" class="sort-pill" data-sort="maxDamage">最高伤</button>
+          <button type="button" class="sort-pill" data-sort="avgSurvivalMs">存活</button>
+          <button type="button" class="sort-pill" data-sort="clutchWins">残局</button>
+          <button type="button" class="sort-pill active" id="monsterOnlyPlayedBtn">仅看已出场</button>
+        </div>
+        <button type="button" id="monsterStatsRefresh" class="btn-ghost">刷新统计</button>
+      </div>
+      <p class="arena-sub" id="monsterStatsStatus" role="status"></p>
+      <div style="overflow:auto">
+        <table class="stats-table" id="monsterStatsTable"></table>
+      </div>
+    </details>
+
+    <details class="panel" id="funLeaderboardPanel">
+      <summary>
+        <span>🏆 跨维趣味排行榜 · 版本答案与整活玄学</span>
+        <span class="summary-right" id="funBoardsSummaryHint">点击展开 · 拆迁办 / 脆皮鸡 / 老乌龟 / 绝境孤狼 / 传奇 Boss 讨伐录</span>
+      </summary>
+      <div class="stats-toolbar" style="margin-top:10px">
+        <div class="stats-filter-row" id="funBoardTabs">
+          <button type="button" class="sort-pill active" data-cat="all">全部榜单</button>
+          <button type="button" class="sort-pill" data-cat="boss">👑 Boss讨伐</button>
+          <button type="button" class="sort-pill" data-cat="power">战力杀神</button>
+          <button type="button" class="sort-pill" data-cat="clutch">逆天改命</button>
+          <button type="button" class="sort-pill" data-cat="survival">整活玄学</button>
+          <button type="button" class="sort-pill" data-cat="meme">劳模黑榜</button>
+          <button type="button" class="sort-pill" data-cat="maps">赛场霸主</button>
+        </div>
+        <button type="button" id="funBoardsRefresh" class="btn-ghost">刷新榜单</button>
+      </div>
+      <p class="arena-sub" id="funBoardsStatus" role="status"></p>
+      <div class="fun-board-grid" id="funBoardGrid"></div>
+    </details>
+
+    <section class="panel matchup-banner" aria-label="红蓝对阵与赔率">
+      <div class="matchup-head">
+        <div class="round-tabs" id="roundTabs"></div>
+        <span class="arena-sub num" id="matchMeta"></span>
+      </div>
+
+      <div class="odds-grid">
+        <div class="team-summary red">
+          <div class="team-title-row">
+            <span class="team-name red">红方</span>
+            <span class="odds-badge num" id="redOdds">--</span>
+          </div>
+          <div class="team-lineup" id="redLineup">等待公布阵容</div>
+        </div>
+
+        <div class="vs-center">
+          <span class="vs-label num" id="probRatio">--% / --%</span>
+          <span class="ratio-label num" id="powerRatio">战力比 --</span>
+        </div>
+
+        <div class="team-summary blue">
+          <div class="team-title-row">
+            <span class="odds-badge num" id="blueOdds">--</span>
+            <span class="team-name blue">蓝方</span>
+          </div>
+          <div class="team-lineup" id="blueLineup">等待公布阵容</div>
+        </div>
+      </div>
+
+      <div class="prob-track" aria-hidden="true">
+        <div class="prob-fill-red" id="probBar" style="width:50%"></div>
+      </div>
+    </section>
+
+    <main class="workspace">
+      <section class="panel arena-panel">
+        <div class="arena-meta">
+          <div>
+            <h2 class="arena-title" id="arenaTitle">跨维竞技场</h2>
+            <div class="arena-sub" id="arenaSub">等待交战数据加载</div>
+          </div>
+          <span class="pill num" id="tickBadge">Tick 0 · 0.0 s</span>
+        </div>
+
+        <div class="canvas-wrap">
+          <canvas id="arenaTerrain" width="840" height="480" aria-hidden="true"></canvas>
+          <canvas id="arena" width="840" height="480" aria-label="红蓝两队战斗地图"></canvas>
+        </div>
+
+        <div class="live-ticker num" id="liveTicker">等待开战或实时同步战况…</div>
+
+        <div class="arena-legend">
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--red)"></span>红方单位</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--blue)"></span>蓝方单位</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#384254"></span>障碍石柱</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#b98cff"></span>灵脉(回魔)</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#59d499"></span>神龛(回血)</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#6dc8ff"></span>折跃门</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:#ff7a4d"></span>危险地形</span>
+          <span class="legend-item"><span class="legend-swatch" style="background:rgba(245,185,66,0.55)"></span>范围预警</span>
+        </div>
+
+        <section class="bet-dock" aria-label="网页报名与押注操作">
+          <div class="bet-dock-head">
+            <h3 class="bet-dock-title">参战与竞猜操作</h3>
+            <span class="pill num" id="myPositionPill">未下注</span>
+          </div>
+
+          <div id="authNotice" class="feedback" hidden></div>
+
+          <div id="joinControls" class="bet-controls" hidden>
+            <button type="button" id="joinBtn" class="btn-gold">报名参加淘汰赛</button>
+          </div>
+
+          <div id="betControls" hidden style="display:flex;flex-direction:column;gap:10px">
+            <div class="chip-row" id="stakePresets">
+              <button type="button" class="chip-btn num" data-amount="50">50 币</button>
+              <button type="button" class="chip-btn num" data-amount="100">100 币</button>
+              <button type="button" class="chip-btn num" data-amount="500">500 币</button>
+              <button type="button" class="chip-btn num" data-amount="1000">1000 币</button>
+            </div>
+            <div class="bet-controls">
+              <input id="stakeInput" class="num" type="number" min="1" step="1" value="100" aria-label="押注游戏币金额">
+              <button type="button" id="betRedBtn" class="btn-red">支持红方</button>
+              <button type="button" id="betBlueBtn" class="btn-blue">支持蓝方</button>
+              <button type="button" id="withdrawBtn" class="btn-ghost" hidden>撤注退款</button>
+            </div>
+            <div class="arena-sub num" id="payoutHint">选择红方或蓝方后按锁定赔率结算</div>
+          </div>
+
+          <div id="claimControls" class="bet-controls" hidden>
+            <button type="button" id="claimBtn" class="btn-gold">领取待发奖金</button>
+          </div>
+
+          <div id="actionFeedback" class="feedback" hidden></div>
+        </section>
+      </section>
+
+      <aside class="sidebar" id="sidebar" data-mobile-tab="log">
+        <div class="mobile-tabs" role="tablist" aria-label="移动端战况切换">
+          <button type="button" class="mobile-tab-btn active" id="tabLogBtn" data-tab="log">实时战报</button>
+          <button type="button" class="mobile-tab-btn" id="tabUnitsBtn" data-tab="units">参战单位</button>
+        </div>
+
+        <section class="panel" id="logCard" aria-label="实时战斗日志">
+          <h2 class="section-title">
+            <span>实时战报</span>
+            <span class="arena-sub num" id="eventCount">0 条</span>
+          </h2>
+          <ol class="log-list" id="log"></ol>
+        </section>
+
+        <section class="panel" id="unitsCard" aria-label="参战单位与属性面板">
+          <h2 class="section-title">
+            <span>参战单位状态</span>
+            <span class="arena-sub" id="aliveSummary">--</span>
+          </h2>
+          <div class="units-split" id="units"></div>
+        </section>
+      </aside>
+    </main>
+
+    <section class="bottom-grid">
+      <section class="panel" id="roundCombatPanel" hidden aria-labelledby="roundCombatTitle">
+        <div class="arena-meta" style="margin-bottom:6px">
+          <h2 class="section-title" id="roundCombatTitle" style="margin:0">本局参战战绩详情</h2>
+          <span class="arena-sub num" id="roundCombatStatus"></span>
+        </div>
+        <div class="mvp-strip" id="roundMvpStrip"></div>
+        <div style="overflow:auto"><table class="stats-table" id="roundCombatTable"></table></div>
+      </section>
+      <section class="panel" id="settlementPanel" hidden aria-label="本轮下注明细">
+        <h2 class="section-title">本轮下注明细</h2>
+        <div class="settlement-cols">
+          <div>
+            <h3 class="section-title" style="color:var(--red);font-size:13px" id="settlementRedTitle"></h3>
+            <ul class="rank-list" id="settlementRed"></ul>
+          </div>
+          <div>
+            <h3 class="section-title" style="color:var(--blue);font-size:13px" id="settlementBlueTitle"></h3>
+            <ul class="rank-list" id="settlementBlue"></ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="rankingPanel" hidden aria-label="淘汰赛排名">
+        <h2 class="section-title">赛事排名与奖池结算</h2>
+        <ol class="rank-list" id="ranking"></ol>
+      </section>
+
+      <section class="panel" aria-label="赛后 GIF 回放">
+        <h2 class="section-title">GIF 战报回放</h2>
+        <div class="replay-list" id="replays">
+          <span class="arena-sub">本轮结算后自动生成动态战报</span>
+        </div>
+        <div class="gif-preview" id="gifPreviewWrap" hidden>
+          <img id="gifPreviewImg" alt="回合战斗 GIF 动图回放">
+        </div>
+      </section>
+
+      <section class="panel" aria-label="随机种子公平性验证">
+        <h2 class="section-title">
+          <span>公平性验证</span>
+          <button type="button" id="verifySeedBtn" class="btn-ghost" style="min-height:28px;padding:0 10px;font-size:12px" hidden>本地校验 SHA-256</button>
+        </h2>
+        <div class="fairness-box">
+          <div>
+            <div class="arena-sub">开赛承诺（SHA-256 Commit）</div>
+            <div class="hash-code" id="commitHash">--</div>
+          </div>
+          <div id="seedRow" hidden>
+            <div class="arena-sub">赛后公开种子（Seed）</div>
+            <div class="hash-code" id="seedValue">--</div>
+          </div>
+          <div class="feedback" id="verifyResult" hidden></div>
+        </div>
+      </section>
+    </section>
+  </div>
+  <script src="/estate/cricket/watch.js?v=1.50.8-rating" defer></script>
+</body>
+</html>

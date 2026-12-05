@@ -62,8 +62,9 @@ function createHarness(options = {}) {
     seal.replyPersonWithKeyboard = (ctx, msg, text, keyboard) => keyboardReplies.push({ mode: 'private', text, keyboard });
   }
 
-  const pluginPath = path.join(__dirname, '..', '骰娘好感度小游戏合集.js');
-  const code = fs.readFileSync(pluginPath, 'utf8');
+  const pluginPath = process.env.AFF_TEST_PLUGIN_SOURCE || path.join(__dirname, '..', '骰娘好感度小游戏合集2.js');
+  let code = fs.readFileSync(pluginPath, 'utf8');
+  if (options.exposeRental) code = code.replace(/\}\)\(\);\s*$/, 'globalThis.rentalTest = { rentalDepreciation, rentalRent, rentalAdvance, rentalRebate, rentalData, normalizeEstateData, loadProfile, getMarketState, RENTAL_DEF, getScoutedRadarTargets }; })();');
   const fetchImpl = options.fetch || (async () => { throw new Error('fetch should be disabled in tests'); });
   const math = Object.create(Math);
   if (typeof options.random === 'function') math.random = options.random;
@@ -80,7 +81,8 @@ function createHarness(options = {}) {
   async function dispatch(command, args = [], user = { id: 'QQ:1001', name: '测试员' }, group = 'QQ-Group:2001', privateMessage = false) {
     const ctx = {
       player: { userId: user.id, name: user.name },
-      group: privateMessage ? null : { groupId: group }, isPrivate: privateMessage
+      group: privateMessage ? null : { groupId: group }, isPrivate: privateMessage,
+      privilegeLevel: user.privilegeLevel || 0
     };
     const msg = { sender: { userId: user.id, nickname: user.name }, messageType: privateMessage ? 'private' : 'group', groupId: privateMessage ? '' : group };
     const cmdArgs = { command, args, at: [], getArgN(n) { return args[n - 1] || ''; } };
@@ -110,7 +112,7 @@ function createHarness(options = {}) {
     return raw ? JSON.parse(raw) : null;
   }
 
-  return { seal, ext, configs, templates, configRegistrations, replies, keyboardReplies, tasks, clock, run, runPrivate, runRaw: dispatch, storedJson };
+  return { seal, ext, globals, configs, templates, configRegistrations, replies, keyboardReplies, tasks, clock, run, runPrivate, runRaw: dispatch, storedJson };
 }
 
 async function setProfileCoins(h, user, coins, group = 'QQ-Group:2001') {
@@ -120,6 +122,658 @@ async function setProfileCoins(h, user, coins, group = 'QQ-Group:2001') {
   h.ext.storageSet(key, JSON.stringify(profile));
   return key;
 }
+
+test('斗蛐蛐官方 Bot 按钮按赛况生成，游戏币押注先填入输入框且绑定回合', async () => {
+  const id='a'.repeat(24),roundId='b'.repeat(24);
+  const group='OpenQQ-Group:1000-fixture-group',user={id:'OpenQQ:1000-fixture-member',name:'测试'};
+  const requests=[];
+  let match={id,mode:'tournament',phase:'registration',fee:100,count:0,maxRounds:5,history:[]};
+  const h=createHarness({keyboard:true,fetch:async(_url,opts)=>{
+    requests.push(JSON.parse(opts.body));
+    return {ok:true,json:async()=>({ok:true,match,existing:requests.at(-1).action==='open'})};
+  }});
+  h.ext.storageSet('aff.estate.remoteAuthority.v1','1');
+  h.globals.setTimeout=(fn,ms)=>ms===4500?null:setTimeout(fn,ms);
+  const actions=()=>h.keyboardReplies.at(-1).keyboard.content.rows.flatMap(row=>row.buttons.map(button=>button.action));
+
+  await h.runRaw('斗蛐蛐',[],user,group);
+  const opening=actions().find(action=>action.data==='.斗蛐蛐 单场 随机');
+  assert.equal(opening.type,2);
+  assert.equal(opening.enter,true);
+  assert.equal(opening.permission.type,2);
+  assert.equal(actions().find(action=>action.data==='.斗蛐蛐 淘汰赛 100').enter,false);
+  await h.runRaw('斗蛐蛐',['淘汰赛','25000'],user,group);
+  assert.deepEqual(requests.at(-1).options,{mode:'tournament',fee:25000});
+  await h.runRaw('斗蛐蛐',opening.data.split(' ').slice(1),user,group);
+  assert.deepEqual(requests.at(-1).options,{mode:'single',count:null});
+  assert.equal(requests.at(-1).admin,false);
+  assert.match(h.keyboardReplies.at(-1).text,/已返回原比赛/);
+
+  await h.runRaw('斗蛐蛐',['观战',id],user,group);
+  assert.equal(requests.at(-1).id,id);
+  assert.equal(actions().find(action=>action.data==='.斗蛐蛐 报名 '+id).enter,false);
+
+  match={...match,phase:'betting',mode:'single',round:{id:roundId,index:1,ratio:1,odds:{red:190,blue:190}}};
+  await h.runRaw('斗蛐蛐',['观战',id],user,group);
+  const draft=actions().find(action=>action.data.startsWith('.斗蛐蛐 支持 红'));
+  assert.equal(draft.enter,false);
+  assert.equal(draft.permission.type,2);
+  await h.runRaw('斗蛐蛐',draft.data.split(' ').slice(1),user,group);
+  assert.equal(requests.at(-1).id,id);
+  assert.deepEqual(requests.at(-1).options,{side:'red',amount:100,expectedRound:roundId});
+
+  match={...match,mode:'tournament',history:[{id:'c'.repeat(24),index:1,winner:'red'}]};
+  await h.runRaw('斗蛐蛐',['观战',id],user,group);
+  assert.equal(actions().find(action=>action.data.startsWith('.斗蛐蛐 支持 红')).enter,true);
+  assert.ok(actions().some(action=>action.data==='.斗蛐蛐 战报 1 '+id));
+
+  const before=h.keyboardReplies.length;
+  await h.runRaw('斗蛐蛐',[],user,'QQ-Group:99');
+  h.configs.set('启用官方Bot按钮',false);
+  await h.runRaw('斗蛐蛐',[],user,group);
+  assert.equal(h.keyboardReplies.length,before);
+  assert.match(h.replies.at(-1).text,/默认红蓝各随机/);
+});
+
+test('斗蛐蛐大厅与帮助走图片渲染，官方 Bot 保留页面按钮',async()=>{
+  const user={id:'OpenQQ:1000-fixture-member',name:'测试',privilegeLevel:100};
+  const group='OpenQQ-Group:1000-fixture-group';
+  const scenes=[];
+  const h=createHarness({keyboard:true,fetch:async(url,opts)=>{
+    assert.match(url,/\/api\/render$/);
+    scenes.push(JSON.parse(opts.body));
+    return {ok:true,json:async()=>({url:'/api/image/123456789012345678901234'})};
+  }});
+  h.configs.set('启用图片输出',true);
+  h.configs.set('图片发送方式','URL');
+  await h.runRaw('斗蛐蛐',[],user,group);
+  await h.runRaw('斗蛐蛐',['帮助'],user,group);
+  assert.deepEqual(scenes.map(view=>[view.kind,view.cricketPanel.page]),[['cricket','lobby'],['cricket','help']]);
+  assert.equal(h.keyboardReplies.length,2);
+  for (const reply of h.keyboardReplies) assert.match(reply.text,/\[CQ:image,/);
+  const commands=h.keyboardReplies.at(-1).keyboard.content.rows.flatMap(row=>row.buttons.map(button=>button.action.data));
+  assert.ok(commands.includes('.斗蛐蛐 大厅'));
+  assert.ok(commands.includes('.斗蛐蛐 战绩'));
+  for (const reply of h.keyboardReplies) {
+    const action=reply.keyboard.content.rows.flatMap(row=>row.buttons)
+      .find(button=>button.action.data==='.斗蛐蛐 怪物排行榜')?.action;
+    assert.ok(action?.enter);
+  }
+});
+
+test('斗蛐蛐独立战绩和个人档案查询共用一份结果，支持私聊',async()=>{
+  const user={id:'QQ:1001',name:'战绩测试'};
+  const stats={plays:3,wins:2,losses:1,hitRate:2/3,maxOdds:420,maxWinningOdds:220,
+    netCoins:-920,bySide:{red:{bets:1,wins:0},blue:{bets:2,wins:2}},
+    maxWinStreak:2,maxLossStreak:1,
+    favorites:[{id:20,name:'深潜者',count:2}]};
+  const scenes=[],requests=[];
+  const h=createHarness({fetch:async(url,opts)=>{
+    if (url.endsWith('/api/cricket/plugin')) {
+      requests.push(JSON.parse(opts.body));
+      return {ok:true,json:async()=>({ok:true,stats})};
+    }
+    if (url.endsWith('/api/render')) {
+      scenes.push(JSON.parse(opts.body));
+      return {ok:true,json:async()=>({url:'/api/image/123456789012345678901234'})};
+    }
+    return {ok:false,json:async()=>({ok:false})};
+  }});
+  await h.run('注册',[user.name],user);
+  h.configs.set('启用图片输出',true);
+  h.configs.set('图片发送方式','URL');
+  await h.runPrivate('斗蛐蛐',['战绩'],user);
+  await h.run('我的',['斗蛐蛐'],user);
+  assert.deepEqual(requests.map(req=>[req.actor,req.action]),[[user.id,'stats'],[user.id,'stats']]);
+  assert.match(requests[0].group,/^private:/);
+  assert.equal(scenes.length,2);
+  assert.deepEqual(scenes[0],scenes[1]);
+  assert.equal(scenes[0].cricketPanel.metrics.hitRate,'66.7%');
+  assert.equal(scenes[0].cricketPanel.metrics.maxOdds,'4.20×');
+  assert.equal(scenes[0].cricketPanel.metrics.netCoins,-920);
+  assert.deepEqual(scenes[0].tiles.find(tile=>tile.label==='净赢游戏币'),{label:'净赢游戏币',value:'-920',tone:'negative'});
+  assert.equal(scenes[0].tiles.find(tile=>tile.label==='蓝队 · 押注 / 胜利').value,'2 / 2');
+  assert.equal(scenes[0].tiles.find(tile=>tile.label==='最高连胜').value,2);
+  assert.equal(scenes[0].tiles.find(tile=>tile.label==='最高连败').value,1);
+  assert.equal(scenes[0].cricketPanel.favorites[0].name,'深潜者');
+});
+
+test('斗蛐蛐战报发送合并单局统计和押注的图片，并保留动态回放',async()=>{
+  const red={name:'胜方玩家',stake:20,payout:42},blue={name:'败方玩家',stake:30,payout:0};
+  const roundId='a'.repeat(24),id='b'.repeat(24);
+  const combat={version:1,arenaId:'rink',units:[{name:'胜方怪物',kills:1}]};
+  const match={id,mode:'single',phase:'finished',history:[{id:roundId,index:1,winner:'red'}],round:{
+    id:roundId,index:1,winner:'red',arena:{id:'rink',name:'测试地图'},result:{reason:'elimination',combat,settlement:{unit:'coins',red:[red],blue:[blue]}}
+  }};
+  const scenes=[];
+  const h=createHarness({keyboard:true,fetch:async(url,opts)=>{
+    if (url.endsWith('/api/render')) {
+      scenes.push(JSON.parse(opts.body));
+      return {ok:true,json:async()=>({url:'/api/image/generated'})};
+    }
+    if (url.includes('/api/cricket/gif?')) return {ok:true,json:async()=>({ok:true,base64:'R0lGODlh'})};
+    return {ok:true,json:async()=>({ok:true,match})};
+  }});
+  h.configs.set('启用图片输出',true);
+  h.configs.set('图片发送方式','URL');
+  const messages=await h.runRaw('斗蛐蛐',['战报','1',id],{id:'QQ:901',name:'测试'},'QQ-Group:77');
+  assert.equal(scenes.length,1);
+  const report=scenes[0].cricketPanel.report;
+  assert.deepEqual(report.combat,combat);
+  assert.deepEqual(report.settlement.red,[red]);
+  assert.deepEqual(report.settlement.blue,[blue]);
+  assert.ok(messages[0].text.includes('/api/image/generated'));
+  assert.ok(messages[1].text.includes('/api/cricket/gif'));
+  assert.doesNotMatch(messages[1].text,/胜方玩家|败方玩家/);
+
+  const gifKeyboards=[];
+  h.seal.officialQQCricketGIFPolicy='retain-v2';
+  h.seal.replyOfficialQQCricketGIF=async(_ctx,_msg,_image,_winner,keyboard)=>{
+    gifKeyboards.push(keyboard);
+    return 'sent';
+  };
+  const official=await h.runRaw('斗蛐蛐',['战报','1',id],
+    {id:'OpenQQ:1000-fixture-member',name:'测试'},'OpenQQ-Group:1000-fixture-group');
+  assert.equal(official.length,1);
+  assert.match(official[0].text,/^\[CQ:image,[^\n]+\]$/);
+  assert.equal(h.keyboardReplies.length,0);
+  assert.ok(gifKeyboards[0].content.rows.flatMap(row=>row.buttons)
+    .some(button=>button.action.data==='.斗蛐蛐 怪物排行榜'));
+});
+
+test('斗蛐蛐官方 GIF 首选腾讯 Markdown，旧核心走 HTTPS 内嵌，状态未知不重复发',async()=>{
+  const id='a'.repeat(24),roundId='b'.repeat(24);
+  const group='OpenQQ-Group:1000-fixture-group',user={id:'OpenQQ:1000-fixture-member',name:'测试'};
+  const match={id,mode:'single',phase:'finished',history:[{id:roundId,index:1,winner:'red'}],round:{id:roundId,result:{reason:'elimination'}}};
+  const h=createHarness({keyboard:true,fetch:async(url)=>{
+    const data=url.includes('/api/cricket/gif?')?{ok:true,base64:'R0lGODlh',width:680,height:440}:{ok:true,match};
+    return {ok:true,json:async()=>data};
+  }});
+  h.configs.set('Web控制台公网地址','https://arena.example');
+  const markdown=[],native=[];
+  h.seal.replyToSenderMarkdown=(_ctx,_msg,text)=>markdown.push(text);
+  h.seal.officialQQCricketGIFPolicy='retain-v2';
+  h.seal.replyOfficialQQCricketGIF=async(_ctx,_msg,base64,winner,keyboard)=>{
+    native.push({base64,winner,keyboard});
+    return 'sent';
+  };
+  await h.runRaw('斗蛐蛐',['战报'],user,group);
+  assert.equal(native.length,1);
+  assert.equal(native[0].winner,'red');
+  assert.ok(native[0].keyboard.content.rows.length);
+  assert.equal(markdown.length,0);
+  h.seal.replyOfficialQQCricketGIF=async()=> 'unknown';
+  await h.runRaw('斗蛐蛐',['战报'],user,group);
+  assert.equal(markdown.length,0);
+  assert.equal(h.replies.length,0);
+  delete h.seal.officialQQCricketGIFPolicy;
+  h.seal.replyOfficialQQCricketGIF=async()=>{throw Error('旧核心 GIF 入口不应被调用');};
+  await h.runRaw('斗蛐蛐',['战报'],user,group);
+  assert.match(markdown[0],/!\[斗蛐蛐动态战报 #600px #388px\]\(https:\/\/arena\.example\/api\/cricket\/gif\?/);
+  h.configs.set('Web控制台公网地址','http://arena.example');
+  await h.runRaw('斗蛐蛐',['战报'],user,group);
+  assert.match(h.replies.at(-1).text,/\[CQ:image,file=base64:\/\/R0lGODlh\]/);
+});
+
+test('斗蛐蛐从报名自动进入竞猜时发送全押按钮，旧回合赛果可查双方与奖励',async()=>{
+  const id='a'.repeat(24),roundId='b'.repeat(24),nextRoundId='c'.repeat(24);
+  const group='OpenQQ-Group:1000-fixture-group',user={id:'OpenQQ:1000-fixture-member',name:'测试'};
+  const odds={red:192,blue:188};
+  const settlement={unit:'chips',red:[{name:'胜方玩家',stake:1000,payout:1920}],
+    blue:[{name:'败方玩家',stake:1000,payout:0,revived:true}]};
+  let match={id,mode:'tournament',phase:'registration',fee:100,count:2,maxRounds:5,history:[]};
+  const h=createHarness({keyboard:true,fetch:async(url,opts)=>{
+    if (url.includes('/api/cricket/gif?')) return {ok:true,json:async()=>({ok:true,base64:'R0lGODlh'})};
+    const {options}=JSON.parse(opts.body);
+    const data=options.round===roundId
+      ? {...match,round:{id:roundId,index:1,odds,ratio:1,winner:'red',result:{settlement}}} : match;
+    return {ok:true,json:async()=>({ok:true,match:data})};
+  }});
+  h.ext.storageSet('aff.estate.remoteAuthority.v1','1');
+  const scheduled=[];
+  h.globals.setTimeout=(fn,ms)=>ms===4500?scheduled.push(fn):setTimeout(fn,ms);
+  await h.runRaw('斗蛐蛐',['淘汰赛'],user,group);
+  match={...match,phase:'betting',round:{id:roundId,index:1,odds,ratio:1}};
+  await scheduled.shift()();
+  const reply=h.keyboardReplies.at(-1);
+  assert.match(reply.text,/竞猜下注中/);
+  const commands=reply.keyboard.content.rows.flatMap(row=>row.buttons.map(button=>button.action.data));
+  assert.ok(commands.includes('.斗蛐蛐 支持 红 0 '+id+' '+roundId));
+  assert.ok(commands.includes('.斗蛐蛐 支持 蓝 0 '+id+' '+roundId));
+
+  match={...match,history:[{id:roundId,index:1,winner:'red'}],round:{id:nextRoundId,index:2,odds,ratio:1}};
+  h.seal.officialQQCricketGIFPolicy='retain-v2';
+  h.seal.replyOfficialQQCricketGIF=async()=>'sent';
+  await h.runRaw('斗蛐蛐',['战报','1'],user,group);
+  const details=h.replies.at(-1).text;
+  assert.match(details,/胜方玩家 · 押 1000 筹码 → 返 1920，净赢 920 筹码/);
+  assert.match(details,/败方玩家 · 押 1000 筹码 · 已复活/);
+});
+
+test('官方Bot老虎机动图使用腾讯素材，明确失败时复用同一次渲染', async () => {
+  for (const [group, mode, expectMaterial, expectFallback] of [
+    ['OpenQQ-Group:bot-fixture', 'sent', true, false],
+    ['OpenQQ-Group:bot-fixture', 'fallback', true, true],
+    ['OpenQQ-Group:bot-fixture', 'unknown', true, false],
+    ['OpenQQ-Group:bot-fixture', 'disabled', false, true],
+    ['QQ-Group:2001', 'sent', false, true]
+  ]) {
+    const gif = 'R0lGODlh';
+    const renders = [];
+    const materialReplies = [];
+    const h = createHarness({
+      keyboard: true,
+      fetch: async (url, request) => {
+        assert.match(url, /\/api\/render$/);
+        renders.push(JSON.parse(request.body));
+        return { ok: true, json: async () => ({ mime: 'image/gif', base64: gif, url: '/api/image/fixture.gif' }) };
+      }
+    });
+    h.seal.replyOfficialQQSlotGIF = async (ctx, msg, data, keyboard) => {
+      materialReplies.push({ msg, data, keyboard });
+      return mode;
+    };
+    const user = { id: group.startsWith('OpenQQ') ? 'OpenQQ:bot-user' : 'QQ:1001', name: '测试员' };
+    await h.run('注册', [user.name], user, group);
+    h.configs.set('启用图片输出', true);
+    h.configs.set('图片发送方式', 'URL直传');
+    if (mode === 'disabled') h.configs.set('官方Bot老虎机Markdown动图', false);
+    const start = h.keyboardReplies.length;
+    await h.run('老虎机', ['20'], user, group);
+    assert.equal(renders.length, 1);
+    assert.equal(renders[0].kind, 'slot');
+    assert.equal(materialReplies.length, expectMaterial ? 1 : 0);
+    if (expectMaterial) {
+      assert.equal(materialReplies[0].data, gif);
+      assert.ok(materialReplies[0].keyboard);
+    }
+    const pictures = h.keyboardReplies.slice(start).map(reply => reply.text).filter(text => text.includes('[CQ:image,'));
+    assert.equal(pictures.length, expectFallback ? 1 : 0);
+    if (mode === 'fallback') assert.ok(pictures[0].includes(`base64://${gif}`));
+  }
+});
+
+test('设备租赁：独立库存、图片目录、激活校验、别名与快捷翻页', async () => {
+  const views=[];
+  const h=createHarness({now:1791648000000,keyboard:true,fetch:async(url,o)=>{views.push(JSON.parse(o.body));return {ok:true,json:async()=>({url:'/api/image/123456789012345678901234'})};}});
+  const key=await setProfileCoins(h,{id:'QQ:1001',name:'测试员'},10000);
+  h.configs.set('启用图片输出',true);
+  const previews=[];
+  for(let page=1;page<=3;page++){await h.run('设备',[String(page)]);const v=views.at(-1);assert.equal(v.rentalScene.items.length,6);assert.equal(v.rentalScene.page,page);previews.push(['shop-'+page,v]);}
+  await h.run('设备',['租用','2','2']);
+  assert.equal(h.storedJson(key).coins,8880);
+  assert.equal(h.storedJson(key).estate.rental.inventory.fridge,0);
+  assert.ok(h.storedJson(key).estate.rental.buffs.fridge > h.clock.now);
+  assert.equal(h.storedJson(key).estate.rental.buffs.fridge,h.clock.now+48*3600000,'同次租用两份冷柜应累计48小时');
+  await h.run('设备库',[]);previews.push(['inventory',views.at(-1)]);
+  await h.run('庄园',['设备','教程']);previews.push(['help',views.at(-1)]);
+  assert.equal(views.at(-1).rentalScene.reports.length,10);
+  await h.run('设备',['租用','6']);await h.run('设备',['使用','6','农场','1']);
+  assert.equal(h.storedJson(key).estate.rental.inventory.fertilizer,1,'空地不会消耗化肥');
+  assert.deepEqual(h.storedJson(key).estate.warehouse,{},'设备不进入产品仓库');
+  if(process.env.RENTAL_PREVIEW_DIR){
+    const {renderView}=require('../renderer/server');fs.mkdirSync(process.env.RENTAL_PREVIEW_DIR,{recursive:true});
+    for(const [name,v] of previews)fs.writeFileSync(path.join(process.env.RENTAL_PREVIEW_DIR,name+'.png'),await renderView(v));
+  }
+});
+
+test('设备租赁：冷柜按时段折旧、租金只增益有效时段并在过期后保留应计金额',()=>{
+  const h=createHarness({exposeRental:true}),api=h.globals.rentalTest,t=1700000000000,H=3600000;
+  const e=api.normalizeEstateData({});e.rental.windows.fridge=[[t+4*H,t+28*H]];e.rental.windows.rent=[[t+4*H,t+10*H]];
+  assert.equal(api.rentalDepreciation(e,t,t+4*H).rate,0.2);
+  assert.ok(Math.abs(api.rentalDepreciation(e,t,t+8*H).rate-0.26)<1e-8);
+  assert.ok(Math.abs(api.rentalDepreciation(e,t,t+30*H).rate-0.66)<1e-8);
+  assert.equal(api.rentalDepreciation(e,t,t+100*H).rate,0.8);
+  assert.equal(api.rentalRent(e,{lastCollectTime:t},100,t+12*H),1320);
+  assert.equal(api.rentalRent(e,{lastCollectTime:t+10*H},100,t+12*H),200);
+});
+
+test('设备租期续租叠加剩余时间并延长对应效果窗口',async()=>{
+  const h=createHarness({exposeRental:true}),api=h.globals.rentalTest;
+  const key=await setProfileCoins(h,{id:'QQ:1001',name:'测试员'},100000),t=h.clock.now,H=3600000;
+  await h.run('设备',['租用','2']);await h.run('设备',['租用','2']);
+  h.clock.now=t+10*H;await h.run('设备',['租用','2']);
+  let r=h.storedJson(key).estate.rental;
+  assert.equal(r.buffs.fridge,t+72*H,'续租从原到期时刻后累加');
+  assert.deepEqual(r.windows.fridge,[[t,t+72*H]],'保鲜折旧窗口应跟随租期延长');
+
+  await h.run('设备',['租用','14']);await h.run('设备',['租用','14']);
+  r=h.storedJson(key).estate.rental;
+  assert.equal(r.buffs.climate,t+34*H);
+  assert.deepEqual(r.windows.climate,[[t+10*H,t+34*H]]);
+
+  await h.run('设备',['租用','13']);await h.run('设备',['租用','13']);
+  r=h.storedJson(key).estate.rental;
+  assert.equal(r.buffs.rent,t+22*H);
+  assert.deepEqual(r.windows.rent,[[t+10*H,t+22*H]]);
+  assert.equal(api.rentalRent(h.storedJson(key).estate,{lastCollectTime:t+10*H},100,t+22*H),1440,'商业租金加成覆盖叠加后的完整有效时段');
+
+  await h.run('设备',['租用','16']);await h.run('设备',['租用','16']);
+  r=h.storedJson(key).estate.rental;
+  assert.equal(r.buffs.radar,t+14*H,'无窗口型限时设备同样累加剩余租期');
+});
+
+test('设备租赁：批量免税券仅成功出售消耗，大宗采购额度随行情期恢复',async()=>{
+  // Fixed sunny period: overcast weather legitimately adds an unwaivable fee.
+  const h=createHarness({now:1791648000000}),key=await setProfileCoins(h,{id:'QQ:1001',name:'测试员'},100000);
+  await h.run('设备',['租用','3']);await h.run('设备',['使用','3']);
+  await h.run('市场',['买入','小麦','30']);
+  await h.run('市场',['出售','小麦','31']);assert.equal(h.storedJson(key).estate.rental.armed.permit,true);
+  await h.run('设备',['租用','12']);await h.run('设备',['使用','12']);
+  await h.run('市场',['买入','小麦','70']);assert.equal(h.storedJson(key).estate.warehouse['优质小麦'],100);
+  await h.run('市场',['买入','小麦','1']);assert.equal(h.storedJson(key).estate.warehouse['优质小麦'],100);
+  const before=h.storedJson('aff.grandJackpot.v1');await h.run('市场',['清仓']);
+  assert.equal(h.storedJson(key).estate.rental.armed.permit,undefined);assert.deepEqual(h.storedJson('aff.grandJackpot.v1'),before);
+  h.clock.now+=1800000;await h.run('市场',['买入','小麦','31']);assert.equal(h.storedJson(key).estate.warehouse['优质小麦'],undefined);
+});
+
+test('设备租赁：机器人离线按成熟时间收获一批，偷窃前已入库，返还成本不重复',async()=>{
+  const h=createHarness({random:()=>0.1}),owner={id:'QQ:1001',name:'测试员'},key=await setProfileCoins(h,owner,100000);
+  await h.run('农场',['播种','1','小麦']);await h.run('农场',['播种','2','小麦']);await h.run('牧场',['养殖','1','芦花鸡']);
+  for(const id of ['5','14','15']){await h.run('设备',['租用',id]);await h.run('设备',['使用',id]);}
+  const p=h.storedJson(key),mature=p.estate.farm.plots[0].matureTime,seed=p.estate.farm.plots[0].seedCost;
+  h.clock.now=mature+3600000;
+  await h.run('偷菜',['测试员'],{id:'QQ:2002',name:'来客'});
+  const harvested=h.storedJson(key);assert.equal(harvested.estate.farm.plots[0].cropId,'');assert.equal(harvested.estate.farm.plots[1].cropId,'');
+  assert.equal(harvested.estate.ranch.pens[0].animalId,'chicken','仅处理最先成熟的一批');
+  assert.equal(harvested.estate.warehouse['优质小麦'],12);assert.equal(harvested.estate.warehouseLots['优质小麦'][0].storedAt,mature);
+  assert.equal(harvested.coins,p.coins+Math.floor(seed)*2);
+  await h.run('设备库',[]);assert.equal(h.storedJson(key).coins,harvested.coins);
+});
+
+test('设备租赁：化肥及重复营养液按剩余时间加速，保鲜剂保留来源成本',async()=>{
+  const h=createHarness({random:()=>0.75}),key=await setProfileCoins(h,{id:'QQ:1001',name:'测试员'},100000);
+  await h.run('农场',['播种','1','小麦']);const initial=h.storedJson(key).estate.farm.plots[0].matureTime-h.clock.now;
+  for(const id of ['6','7']){await h.run('设备',['租用',id, id === '7' ? '2' : '1']);}
+  await h.run('设备',['使用','6','农场','1']);
+  await h.run('设备',['使用','7','农场','1']);
+  await h.run('设备',['使用','7','农场','1']);
+  assert.equal(h.storedJson(key).estate.farm.plots[0].matureTime-h.clock.now,initial*0.75*0.8*0.8);
+  assert.equal(h.storedJson(key).estate.rental.inventory.nutrient,0);
+  await h.run('市场',['买入','小麦','5']);const lots=h.storedJson(key).estate.warehouseLots['优质小麦'];h.clock.now+=6*3600000;
+  await h.run('设备',['租用','1']);await h.run('设备',['使用','1']);const fresh=h.storedJson(key).estate.warehouseLots['优质小麦'];
+  assert.equal(fresh[0].storedAt,lots[0].storedAt+2*3600000);assert.equal(fresh[0].cost,lots[0].cost);assert.equal(fresh[0].source,'market');
+});
+
+test('制冷机按品种随机、批次共享、批租累加、旧库存兼容及空仓不扣款',async()=>{
+  let draws=[],count=0;
+  const h=createHarness({now:1791648000000,random:()=>{count++;return draws.length?draws.shift():0.5;},exposeRental:true});
+  const key=await setProfileCoins(h,{id:'QQ:1001',name:'测试员'},100000),H=3600000,t=h.clock.now;
+  await h.run('设备',['租用','1']);assert.equal(h.storedJson(key).coins,100000);
+  let p=h.storedJson(key);
+  p.estate.warehouse={'优质小麦':3,'甜玉米':2};
+  p.estate.warehouseLots={'优质小麦':[{source:'market',count:1,cost:8,storedAt:t},{source:'self',count:2,cost:3,storedAt:t-H,protected:true}],'甜玉米':[{source:'market',count:2,cost:9,storedAt:t}]};
+  h.ext.storageSet(key,JSON.stringify(p));
+  draws=[0.75,0.3];count=0;
+  await h.run('设备',['租用','1']);p=h.storedJson(key);
+  assert.equal(count,2,'每种产品只随机一次，不按数量或来源随机');
+  assert.equal(p.estate.warehouseLots['优质小麦'][0].storedAt,t+2*H);
+  assert.equal(p.estate.warehouseLots['优质小麦'][1].storedAt,t+H);
+  assert.equal(p.estate.warehouseLots['甜玉米'][0].storedAt,t-1.6*H);
+  assert.equal(p.estate.warehouseStoredTime['优质小麦'],Math.round(t+4*H/3));
+  assert.equal(p.coins,98750);
+  assert.match(h.replies.at(-1).text,/优质小麦：\+2.0h/);
+  assert.match(h.replies.at(-1).text,/甜玉米：-1.6h/);
+  draws=[0,0.999999,0.999999,0];count=0;
+  await h.run('设备',['租用','1','2']);const after=h.storedJson(key);
+  assert.equal(count,4);assert.deepEqual(after.estate.warehouseLots,p.estate.warehouseLots);
+  assert.equal(after.coins,96250);
+  after.estate.rental.inventory.cooler=1;h.ext.storageSet(key,JSON.stringify(after));
+  draws=[0,0];await h.run('设备',['使用','1']);const old=h.storedJson(key);
+  assert.equal(old.estate.rental.inventory.cooler,0);
+  assert.equal(old.estate.warehouseLots['优质小麦'][0].storedAt,t-2*H);
+  assert.equal(old.estate.warehouseLots['优质小麦'][1].cost,3);
+  assert.equal(old.estate.warehouseLots['优质小麦'][1].protected,true);
+  assert.equal(h.globals.rentalTest.rentalDepreciation(old.estate,t-2*H,t).rate,0.1);
+});
+
+test('设备租赁：双子必须全押该产品库存，赢时成本守恒、输时清空产品',async()=>{
+  for(const win of [true,false]){
+    const h=createHarness({random:()=>win?0:0.99}),key=await setProfileCoins(h,{id:'QQ:1001',name:'测试员'},100000);
+    await h.run('市场',['买入','小麦','10']);const old=h.storedJson(key).estate.warehouseLots['优质小麦'][0];
+    const profile=h.storedJson(key),estate=profile.estate;
+    estate.warehouse['优质小麦']=12;estate.warehouseProduced['优质小麦']=2;
+    estate.warehouseCosts['优质小麦']=(old.cost*10+6)/12;
+    estate.warehouseLots['优质小麦'].push({source:'self',count:2,cost:3,storedAt:old.storedAt,protected:true});
+    h.ext.storageSet(key,JSON.stringify(profile));
+    await h.run('设备',['租用','9']);
+    await h.run('设备',['使用','9','小麦','5','市场']);
+    assert.equal(h.storedJson(key).estate.rental.inventory.twins,1,'旧的部分数量写法不消耗设备');
+    assert.equal(h.storedJson(key).estate.warehouse['优质小麦'],12);
+    await h.run('设备',['使用','9','小麦']);const e=h.storedJson(key).estate;
+    assert.equal(e.warehouse['优质小麦'] || 0,win?24:0);
+    if(win){
+      assert.ok(Math.abs(e.warehouseLots['优质小麦'].reduce((n,l)=>n+l.cost*l.count,0)-(old.cost*10+6))<0.01);
+      assert.ok(e.warehouseLots['优质小麦'].some(l=>l.source==='self'&&l.count===4));
+      assert.ok(e.warehouseLots['优质小麦'].some(l=>l.source==='market'&&l.count===20));
+      assert.ok(e.warehouseLots['优质小麦'].every(l=>l.storedAt===old.storedAt));
+    } else assert.equal(e.rental.inventory.twins,0);
+  }
+});
+
+test('杠杆低价商品失败仍累计风险；跨商品持久化，高价商品失败重置且无效操作不计数',async()=>{
+  let roll=0;
+  // Freeze a sunny epoch: date-dependent storm suspensions can prevent setup purchases.
+  const h=createHarness({now:1791648000000,random:()=>roll}),user={id:'QQ:1001',name:'测试员'};
+  const key=await setProfileCoins(h,user,100000);
+  await h.run('市场',['买入','小麦','10','玉米','10']);
+  await h.run('设备',['租用','9','8']);
+  assert.equal(h.storedJson(key).estate.rental.twinsStreak,0);
+  await h.run('设备',['使用','9','小麦']);
+  assert.equal(h.storedJson(key).estate.rental.twinsStreak,1);
+  const state=h.storedJson('aff.estate.market_state.v3');
+  // This case requires a low-value product (<=75). The live date-dependent market can price corn above that boundary.
+  state.cropPrices.corn=60;h.ext.storageSet('aff.estate.market_state.v3',JSON.stringify(state));
+  const base=Math.max(0.2,Math.min(0.8,0.85-state.cropPrices.corn/1500));
+  roll=base*0.8; // 低于旧版85%系数、高于新版70%系数，验证连胜衰减。
+  const before=h.storedJson(key);
+  await h.run('设备',['使用','9','玉米','999','市场']);
+  assert.equal(h.storedJson(key).estate.rental.twinsStreak,1);
+  assert.equal(h.storedJson(key).estate.rental.inventory.twins,before.estate.rental.inventory.twins);
+  roll=0.99;
+  await h.run('设备',['使用','9','玉米']);
+  assert.equal(h.storedJson(key).estate.rental.twinsStreak,2,'低价商品失败仍累计一次风险');
+  assert.doesNotMatch(h.replies.at(-1).text,/风险已清零|连续成功|低价值|基础成功率/,'不在失败回执中揭示隐藏处理');
+  const other={id:'QQ:twins-other',name:'另一位'};
+  const otherKey=await setProfileCoins(h,other,100000);
+  await h.run('市场',['买入','玉米','10'],other);await h.run('设备',['租用','9'],other);
+  await h.run('设备',['使用','9','玉米'],other);
+  assert.equal(h.storedJson(otherKey).estate.rental.twinsStreak,1,'其他玩家的低价商品操作也只累计一次');
+  // 模拟插件重载，复制持久化存储而非内存状态。
+  const restored=createHarness({random:()=>roll,now:h.clock.now});
+  for(const [k,v] of h.ext.storage)restored.ext.storageSet(k,v);
+  await restored.run('市场',['买入','玉米','1'],user);
+  await restored.run('设备',['使用','9','玉米'],user,'QQ-Group:changed');
+  assert.equal(restored.storedJson(key).estate.rental.twinsStreak,3,'切换商品/群和重载后低价商品失败仍累计');
+  assert.equal(restored.storedJson(key).estate.warehouse['金黄甜玉米'] || 0,0);
+  await restored.run('市场',['买入','玉米','1'],user);
+  await restored.run('设备',['使用','9','玉米'],user);
+  assert.equal(restored.storedJson(key).estate.rental.twinsStreak,4,'低价商品连续失败仍累计风险');
+  const market=restored.storedJson('aff.estate.market_state.v3');
+  market.cropPrices.watermelon=200;restored.ext.storageSet('aff.estate.market_state.v3',JSON.stringify(market));
+  await restored.run('市场',['买入','西瓜','2'],user);
+  roll=0.99;await restored.run('设备',['使用','9','西瓜'],user);
+  assert.equal(restored.storedJson(key).estate.rental.twinsStreak,0,'高价商品失败仍按原规则清零');
+  roll=0;await restored.run('市场',['买入','小麦','2'],user);await restored.run('设备',['使用','9','小麦'],user);
+  assert.equal(restored.storedJson(key).estate.rental.twinsStreak,1,'低价商品多件操作也只累计一次');
+});
+
+test('设备租赁：隐身降低抓捕率，机械臂遵守50%底线，芯片与脱逃不重复触发',async()=>{
+  for(const scenario of ['cloak','fine','escape']){
+    const h=createHarness({random:()=>scenario==='cloak'?0.5:0.1});
+    const owner={id:'QQ:owner',name:'地主'},thief={id:'QQ:1001',name:'测试员'};
+    const ok=await setProfileCoins(h,owner,100000),tk=await setProfileCoins(h,thief,100000);
+    await h.run('农场',['播种','1','小麦'],owner);await h.run('安保',['雇佣','8'],owner);
+    await h.run('设备',['租用','4'],owner);await h.run('设备',['使用','4'],owner);
+    for(const id of scenario==='cloak'?['10','17']:scenario==='escape'?['18']:[]){await h.run('设备',['租用',id],thief);await h.run('设备',['使用',id],thief);}
+    h.clock.now+=3600000;const ownerBefore=h.storedJson(ok).coins,thiefBefore=h.storedJson(tk).coins;
+    await h.run('偷菜',['地主'],thief);const a=h.storedJson(ok),b=h.storedJson(tk);
+    if(scenario==='cloak'){assert.equal(b.estate.warehouse['优质小麦'],2);assert.equal(a.estate.rental.armed.chip,true);assert.equal(b.estate.rental.armed.cloak,undefined);assert.equal(b.estate.rental.armed.gloves,undefined);}
+    else if(scenario==='escape'){assert.equal(b.coins,thiefBefore);assert.equal(a.coins,ownerBefore);assert.equal(b.estate.rental.armed.escape,undefined);assert.deepEqual(b.estate.warehouse,{});assert.equal(a.estate.rental.armed.chip,undefined);}
+    else {assert.ok(thiefBefore-b.coins>=60);assert.equal(a.coins-ownerBefore,thiefBefore-b.coins);assert.equal(a.estate.rental.armed.chip,undefined);}
+    assert.equal(a.estate.security.charges,9);
+  }
+});
+
+test('设备租赁：提前行情不推进市场、所有人共享同一期并准时兑现',async()=>{
+  const h=createHarness({exposeRental:true}),key=await setProfileCoins(h,{id:'QQ:1001',name:'测试员'},100000);
+  await h.run('市场',[]);const before=h.storedJson('aff.estate.market_state.v3');
+  await h.run('设备',['租用','11']);await h.run('设备',['使用','11']);
+  const forecast=h.storedJson('aff.estate.rentalForecast.v1');assert.equal(forecast.lastEpoch,before.lastEpoch+1);
+  assert.deepEqual(h.storedJson('aff.estate.market_state.v3'),before);
+  await h.run('市场',['买入','小麦','30']);h.clock.now=forecast.lastEpoch*1800000;
+  const after=h.globals.rentalTest.getMarketState(h.clock.now);
+  assert.deepEqual(JSON.parse(JSON.stringify(after.cropPrices)),forecast.cropPrices);
+  assert.deepEqual(JSON.parse(JSON.stringify(after.animalPrices)),forecast.animalPrices);
+  assert.equal(after.estateIndex,forecast.estateIndex);
+  const response=await h.run('设备',['情报']);assert.match(response.map(x=>x.text).join(''),/到期/);
+});
+
+test('行情终端三真两假、五种产品因人而异、复看防刷新且不泄露全盘',async()=>{
+  const views=[];
+  const h=createHarness({now:1700001800000,fetch:async(url,o)=>{views.push(JSON.parse(o.body));return {ok:true,json:async()=>({url:'/api/image/123456789012345678901234'})};}});
+  const signatures=new Set();
+  const newsKinds={fabricated:0,unavailable:0,real:0};
+  for(let i=0;i<48;i++) {
+    const user={id:'QQ:oracle'+i,name:'情报员'+i},key=await setProfileCoins(h,user,100000);
+    h.configs.set('启用图片输出',true);
+    await h.run('设备',['租用','11'],user);
+    const state=h.storedJson('aff.estate.market_state.v3'),forecast=h.storedJson('aff.estate.rentalForecast.v1');
+    const record=h.storedJson('aff.estate.oracleDossiers.v3').users[user.id];
+    newsKinds[record.newsKind]++;
+    assert.equal(record.entries.length,5);assert.equal(new Set(record.entries.map(e=>e.id)).size,5);
+    assert.ok(!signatures.has(record.signature));signatures.add(record.signature);
+    let correct=0;
+    record.entries.forEach(e=>{const [kind,id]=e.id.split(':');const actual=Math.round((forecast[kind+'Prices'][id]/state[kind+'Prices'][id]-1)*1000)/10;if(e.pct===actual)correct++;});
+    assert.equal(correct,3);
+    record.entries.forEach(e=>{const [kind,id]=e.id.split(':');const actual=Math.round((forecast[kind+'Prices'][id]/state[kind+'Prices'][id]-1)*1000)/10;if(e.pct!==actual)assert.ok(e.pct>=-24&&e.pct<=30,'假行情应处于常见波动范围');});
+    if(record.newsKind==='fabricated')assert.match(record.news,/预计下期价格变动幅度 \+\d+\.\d%/);
+    if(record.newsKind==='real')assert.match(record.news,/预计下期价格变动幅度 [+-]\d+\.\d%/);
+    if(record.newsKind==='unavailable')assert.match(record.news,/信号中断/);
+    assert.match(record.news,/^🚨【市场异动】/,'不同类型快讯统一使用同一播报前缀');
+    if(record.newsKind==='fabricated'||record.newsKind==='real')assert.match(record.news,/；预计下期价格变动幅度 [+-]\d+\.\d%。$/,'真实与合成快讯使用相同的幅度字段');
+    const view=views.at(-1);assert.equal(view.rentalScene.reports.length,6);assert.equal(view.rentalScene.pages,1);
+    assert.ok(!JSON.stringify(view).includes('estateIndex'));assert.ok(!JSON.stringify(view).includes('cropPrices'));
+    assert.ok(!JSON.stringify(view).includes('newsKind'));
+    assert.equal(h.storedJson(key).coins,98800);
+    await h.run('设备',['情报','999'],user);assert.deepEqual(views.at(-1).rentalScene.reports,view.rentalScene.reports);
+    await h.run('设备',['租用','11'],user);assert.equal(h.storedJson(key).coins,98800);
+    await h.run('设备',['租用','12'],user);assert.equal(h.storedJson(key).coins,97800);
+    await h.run('设备',['租用','12'],user);assert.equal(h.storedJson(key).coins,97800);
+  }
+  for(const kind of Object.keys(newsKinds))assert.ok(newsKinds[kind]>=4&&newsKinds[kind]<=32,kind+'快讯类型分布：'+JSON.stringify(newsKinds));
+});
+
+test('设备租赁：全域雷达超过六人可翻页，显示安保陷阱且价值降序',async()=>{
+  const h=createHarness({exposeRental:true,random:()=>0.5});
+  const user={id:'QQ:1001',name:'测试员'},key=await setProfileCoins(h,user,100000);
+  for(let i=0;i<8;i++){const u={id:'QQ:radar'+i,name:'庄园'+i};await setProfileCoins(h,u,100000);await h.run('农场',['播种','1',i%2?'玉米':'小麦'],u);await h.run('设备',['租用','4'],u);await h.run('设备',['使用','4'],u);}
+  await h.run('设备',['租用','16']);await h.run('设备',['使用','16']);h.clock.now+=3600000;
+  const p=h.globals.rentalTest.loadProfile(user.id),all=h.globals.rentalTest.getScoutedRadarTargets(h.clock.now,p,true);
+  assert.equal(all.length,8);assert.ok(all.every((x,i)=>!i||all[i-1].estimatedValue>=x.estimatedValue));assert.ok(all.every(x=>x.trap));
+  const response=await h.run('设备',['雷达','2']);assert.match(response.map(x=>x.text).join(''),/第2\/2页/);
+  assert.equal(h.globals.rentalTest.getScoutedRadarTargets(h.clock.now,p).length,6,'原雷达不溢出');
+});
+
+test('安保6至8级可雇佣并持久化，自定义名称和图片数据实时生效', async () => {
+  const views = [];
+  const h = createHarness({ fetch: async (url, options) => {
+    views.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ url: '/api/image/123456789012345678901234' }) };
+  } });
+  const key = await setProfileCoins(h, { id: 'QQ:1001', name: '测试员' }, 20000);
+  h.configs.set('启用图片输出', true);
+  h.configs.set('安保8级_名称', '星辰守卫');
+  let balance = 20000;
+  for (const [level, cost, rate, fine] of [[6,1900,0.48,0.75], [7,2900,0.58,0.9], [8,4200,0.7,1.1]]) {
+    await h.run('安保', ['雇佣', String(level)]);
+    balance -= cost;
+    await h.run('安保', []);
+    const profile = h.storedJson(key);
+    assert.equal(profile.coins, balance);
+    assert.equal(profile.estate.security.level, level);
+    assert.equal(profile.estate.security.charges, 10);
+    const scene = views.at(-1).securityScene;
+    assert.equal(scene.tiers.length, 8);
+    assert.equal(scene.tiers[level - 1].catchRate, rate);
+    assert.equal(scene.tiers[level - 1].fineMult, fine);
+  }
+  assert.equal(views.at(-1).securityScene.currentName, 'Lv.8 星辰守卫');
+  await h.run('安保', ['雇佣', '9']);
+  assert.equal(h.storedJson(key).coins, balance);
+});
+
+test('八级安保成功及失败文案支持变量，最后一次防护仍正确结算', async () => {
+  for (const caught of [true, false]) {
+    const h = createHarness({ random: () => caught ? 0.1 : 0.9 });
+    const owner = { id: 'QQ:guardowner', name: '庄园主' };
+    const thief = { id: 'QQ:guardthief', name: '来客' };
+    const key = await setProfileCoins(h, owner, 50000);
+    await h.run('农场', ['播种', '1', '小麦'], owner);
+    await h.run('安保', ['雇佣', '8'], owner);
+    const p = h.storedJson(key); p.estate.security.charges = 1; h.ext.storageSet(key, JSON.stringify(p));
+    h.configs.set('安保8级_名称', '星辰守卫');
+    h.templates.set('安保8级_' + (caught ? '成功' : '失败') + '文案', ['自定义:{guard}/{owner}/{thief}/{area}/{charges}']);
+    h.clock.now += 2 * 3600000;
+    const replies = await h.run('偷菜', ['庄园主'], thief);
+    assert.match(replies.map(r => r.text).join('\n'), /自定义:Lv\.8 星辰守卫\/庄园主\/来客\/农田\/0/);
+    const stored = h.storedJson(key);
+    assert.equal(stored.estate.security.level, 0);
+    assert.equal(stored.estate.security.charges, 0);
+    assert.ok(stored.estate.recentLogs.some(row => String(row).includes('自定义:')));
+  }
+});
+
+test('玩家专属守卫跨等级保存，可切回默认再恢复且不影响其他玩家', async () => {
+  const h = createHarness();
+  const user = { id: 'QQ:1001', name: '测试员' };
+  const key = await setProfileCoins(h, user, 20000);
+  await h.run('安保', ['自定义', '名称', '我的守卫']);
+  await h.run('安保', ['自定义', '成功', '{guard}保护了{owner}']);
+  await h.run('安保', ['自定义', '失败', '{thief}溜走了']);
+  const config = h.storedJson(key).estate.security.custom;
+  for (const level of [1, 6, 8]) {
+    await h.run('安保', ['雇佣', String(level)]);
+    assert.deepEqual(h.storedJson(key).estate.security.custom, config);
+    const reply = await h.run('安保', []);
+    assert.match(reply[0].text, new RegExp(`Lv\\.${level} 我的守卫`));
+  }
+  await h.run('安保', ['自定义', '默认']);
+  assert.equal(h.storedJson(key).estate.security.custom.enabled, false);
+  assert.equal(h.storedJson(key).estate.security.custom.name, '我的守卫');
+  await h.run('安保', ['自定义', '应用']);
+  assert.deepEqual(h.storedJson(key).estate.security.custom, config);
+  const other = await h.run('安保', [], { id: 'QQ:otherguard', name: '另一玩家' });
+  assert.doesNotMatch(other[0].text, /我的守卫/);
+});
+
+test('庄园紧凑批量买卖支持土豆10玉米5并保持旧格式和整单校验', async () => {
+  const h = createHarness({now:1791648000000});
+  const key = await setProfileCoins(h, { id: 'QQ:1001', name: '测试员' }, 100000);
+  await h.run('市场', ['买入', '土豆10玉米5']);
+  let p = h.storedJson(key);
+  assert.equal(p.estate.warehouse['沙面大土豆'], 10);
+  assert.equal(p.estate.warehouse['金黄甜玉米'], 5);
+  assert.ok(p.coins < 100000);
+  await h.run('市场', ['批量卖出', '市场', '土豆3玉米2']);
+  p = h.storedJson(key);
+  assert.equal(p.estate.warehouse['沙面大土豆'], 7);
+  assert.equal(p.estate.warehouse['金黄甜玉米'], 3);
+  await h.run('市场', ['买入', '土豆', '1，玉米2']);
+  p = h.storedJson(key);
+  assert.equal(p.estate.warehouse['沙面大土豆'], 8);
+  assert.equal(p.estate.warehouse['金黄甜玉米'], 5);
+  for (const invalid of ['土豆2.5玉米1', '土豆-2玉米1', '土豆0玉米1', '土豆1玉米100']) {
+    const before = JSON.stringify(h.storedJson(key).estate);
+    const coins = h.storedJson(key).coins;
+    await h.run('市场', ['买入', invalid]);
+    assert.equal(JSON.stringify(h.storedJson(key).estate), before, invalid);
+    assert.equal(h.storedJson(key).coins, coins, invalid);
+  }
+  const before = JSON.stringify(h.storedJson(key).estate);
+  await h.run('市场', ['出售', '土豆1玉米999']);
+  assert.equal(JSON.stringify(h.storedJson(key).estate), before);
+});
 
 function assertGameStatsUntouched(profile, game) {
   const stats = profile.stats[game];
@@ -205,6 +859,145 @@ test('斗地主大厅按钮与局内按钮分离且连续牌面输入可识别',
   await h.run('斗地主', ['人机'], user, 'QQ-Group:landlord-menu');
   const room = h.storedJson(`aff.room.v1:landlord:${encodeURIComponent('QQ-Group:landlord-menu')}`);
   assert.ok(room); assert.ok(room.players.every((player) => Array.isArray(player.lastPlay)));
+});
+
+test('官方Bot刮刮乐与彩票大厅按交互状态生成自适应按钮', async () => {
+  const h = createHarness({ keyboard: true, random: () => 0 });
+  const user = { id: 'QQ:scratch-btn', name: '刮刮测试' };
+  await h.run('yan', ['注册', '刮刮测试'], user);
+  const pKey = `aff.profile.v1:${encodeURIComponent(user.id)}`;
+  const p = h.storedJson(pKey);
+  p.coins = 500;
+  h.ext.storageSet(pKey, JSON.stringify(p));
+
+  // 1. 彩票大厅菜单
+  await h.run('刮刮', [], user);
+  let buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /买10/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /买30/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /买50/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /金库钥匙/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /老虎机/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /双色球/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /生死骰/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /借款/.test(b.render_data.label)));
+
+  // 2. 购买未刮开彩票
+  await h.run('刮刮', ['买', '10'], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  const scratchBtn = buttons.find((b) => /立即刮开/.test(b.render_data.label));
+  assert.ok(scratchBtn);
+  assert.equal(scratchBtn.action.data, '.yan 刮刮 刮开');
+  assert.equal(scratchBtn.action.enter, true);
+  assert.ok(!buttons.some((b) => /再来一张/.test(b.render_data.label)));
+
+  // 3. 刮开结算
+  await h.run('刮刮', ['刮开'], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /再来一张/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /买30/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /买50/.test(b.render_data.label)));
+});
+
+test('官方Bot双色球、生死骰与借款处正确分发专属按钮', async () => {
+  const h = createHarness({ keyboard: true, random: () => 0 });
+  const user = { id: 'QQ:lottery-btn', name: '彩票测试' };
+  await h.run('yan', ['注册', '彩票测试'], user);
+  const pKey = `aff.profile.v1:${encodeURIComponent(user.id)}`;
+  const p = h.storedJson(pKey);
+  p.coins = 500;
+  h.ext.storageSet(pKey, JSON.stringify(p));
+
+  // 1. 双色球主菜单
+  await h.run('双色球', [], user);
+  let buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /机选1注/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /机选5注/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /一键兑奖/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /我的彩票/.test(b.render_data.label)));
+
+  // 2. 双色球购买
+  await h.run('双色球', ['机选', '1'], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /再机选1注/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /我的彩票/.test(b.render_data.label)));
+
+  // 3. 生死骰
+  await h.run('生死骰', [], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /简单模式/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /困难模式/.test(b.render_data.label)));
+
+  // 4. 借款处
+  await h.run('借款', [], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /查询债务/.test(b.render_data.label)));
+  assert.ok(!buttons.some((b) => /立即申请借款/.test(b.render_data.label)));
+
+  // 余额低于150时，展示申请借款按钮
+  p.coins = 50;
+  h.ext.storageSet(pKey, JSON.stringify(p));
+  await h.run('借款', [], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /立即申请借款150/.test(b.render_data.label)));
+});
+
+test('官方Bot智力打工按题型与状态生成动态交互按钮', async () => {
+  const h = createHarness({ keyboard: true, random: () => 0 });
+  const user = { id: 'QQ:work-btn', name: '打工测试' };
+  await h.run('yan', ['注册', '打工测试'], user);
+
+  // 1. 打工主菜单
+  await h.run('打工', [], user);
+  let buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /开启正式打工/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /专家数独/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /计算器热身/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /24点热身/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /数独热身/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /骑士与无赖/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /Creek热身/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /历史统计/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /完整教程/.test(b.render_data.label)));
+
+  // 2. 教程模式
+  await h.run('打工', ['教程', '1'], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /下一页/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /计算器图鉴/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /开启正式打工/.test(b.render_data.label)));
+
+  // 3. 统计模式
+  await h.run('打工', ['统计'], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /正式打工/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /专家数独/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /计算器热身/.test(b.render_data.label)));
+
+  // 4. 计算器进行中：动态生成按键选项与连续输入
+  await h.run('打工', ['开始', '计算器'], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  const calcOpt = buttons.find((b) => /^1\./.test(b.render_data.label));
+  assert.ok(calcOpt);
+  assert.match(calcOpt.action.data, /\.yan 打工 按 1/);
+  assert.ok(buttons.some((b) => /连续按键/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /跳过本题/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /结束下班/.test(b.render_data.label)));
+
+  // 5. 24点进行中：提供算式预填与无解按键
+  await h.run('打工', ['开始', '24点'], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  const draftAnswer = buttons.find((b) => /提交算式/.test(b.render_data.label));
+  assert.ok(draftAnswer);
+  assert.equal(draftAnswer.action.enter, false);
+  assert.equal(draftAnswer.action.data, '.yan 打工 答案');
+  assert.ok(buttons.some((b) => /提交无解/.test(b.render_data.label)));
+  assert.ok(buttons.some((b) => /跳过本题/.test(b.render_data.label)));
+
+  // 6. 结束打工
+  await h.run('打工', ['结束'], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.length >= 3);
 });
 
 test('斗地主三人连续牌面可出三不带且四人局拒绝三带一', async () => {
@@ -329,6 +1122,77 @@ test('四人斗地主农民Bot会给队友让牌权而不是无脑压小牌', as
   room.players[human].hand = [{ rank: '3', suit: '♠' }]; room.players[bot].hand = [{ rank: '6', suit: '♠' }, { rank: '8', suit: '♠' }, { rank: 'Q', suit: '♠' }]; room.players[owner].hand = [{ rank: '4', suit: '♠' }, { rank: '7', suit: '♠' }]; room.players[landlord].hand = [{ rank: '9', suit: '♠' }, { rank: 'T', suit: '♠' }, { rank: 'J', suit: '♠' }, { rank: 'K', suit: '♠' }]; h.ext.storageSet(key, JSON.stringify(room));
   await h.run('斗地主', ['不出'], user, 'QQ-Group:landlord-team-ai'); room = h.storedJson(key);
   assert.equal(room.players[bot].lastAction, '不出'); assert.equal(room.players[bot].hand.length, 3);
+});
+
+test('斗地主看牌直接填入聊天框(enter:false)且多玩家专属隔离互不串牌', async () => {
+  const h = createHarness({ keyboard: true, random: () => 0.5 });
+  const userA = { id: 'QQ:landlord-a', name: '地主A' };
+  const userB = { id: 'QQ:landlord-b', name: '地主B' };
+  const userC = { id: 'QQ:landlord-c', name: '地主C' };
+  const userD = { id: 'QQ:landlord-d', name: '路人D' };
+  const group = 'QQ-Group:landlord-isolation';
+
+  // 1. 多人PvP对局开局
+  await h.run('斗地主', ['开房'], userA, group);
+  await h.run('斗地主', ['加入'], userB, group);
+  await h.run('斗地主', ['加入'], userC, group);
+  await h.run('斗地主', ['开始'], userA, group);
+
+  // 验证对局按键：每个真人玩家均有专属看牌按钮，点击后填入聊天框(enter: false)，绝不串牌
+  const startKb = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((r) => r.buttons || []);
+  const btnA = startKb.find((b) => b.render_data.label.includes('地主A'));
+  const btnB = startKb.find((b) => b.render_data.label.includes('地主B'));
+  const btnC = startKb.find((b) => b.render_data.label.includes('地主C'));
+
+  assert.ok(btnA, '应该有地主A的看牌按键');
+  assert.ok(btnB, '应该有地主B的看牌按键');
+  assert.ok(btnC, '应该有地主C的看牌按键');
+
+  // 验证填入输入框特性（点击后直接在聊天框查看手牌，enter: false）
+  assert.equal(btnA.action.enter, false, '看牌按钮必须为enter:false以填入聊天框');
+  assert.equal(btnA.render_data.visited_label, '已填入输入框');
+  assert.ok(btnA.action.data.includes('当前手牌：'), '按钮数据直接包含A的真实手牌');
+  assert.deepEqual(Array.from(btnA.action.permission.specify_user_ids), ['QQ:landlord-a'], 'A的按钮仅限A有权限');
+
+  assert.equal(btnB.action.enter, false);
+  assert.ok(btnB.action.data.includes('当前手牌：'), '按钮数据直接包含B的真实手牌');
+  assert.deepEqual(Array.from(btnB.action.permission.specify_user_ids), ['QQ:landlord-b'], 'B的按钮仅限B有权限');
+
+  assert.notEqual(btnA.action.data, btnB.action.data, 'A与B的手牌绝对隔离，绝不串牌');
+
+  // 2. 轮到下一位玩家（地主B叫牌后），地主B与地主C依然可以无权限拦截地查看各自手牌
+  await h.run('斗地主', ['叫', '1'], userB, group);
+  const nextKb = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((r) => r.buttons || []);
+  const nextBtnB = nextKb.find((b) => b.render_data.label.includes('地主B'));
+  const nextBtnC = nextKb.find((b) => b.render_data.label.includes('地主C'));
+  assert.ok(nextBtnB && nextBtnC, '下一回合依然存在各玩家的看牌按钮');
+  assert.deepEqual(Array.from(nextBtnC.action.permission.specify_user_ids), ['QQ:landlord-c']);
+  assert.equal(nextBtnC.action.enter, false);
+
+  // 3. 人机PvE对局：单个真人玩家展示清晰通用的[🔐 私聊看牌]按钮，且绑定真人权限
+  const hPve = createHarness({ keyboard: true, random: () => 0.5 });
+  const pveUser = { id: 'QQ:pve-user', name: '单人玩家' };
+  await hPve.run('斗地主', ['人机'], pveUser, 'QQ-Group:pve');
+  const pveKb = hPve.keyboardReplies.at(-1).keyboard.content.rows.flatMap((r) => r.buttons || []);
+  const pveBtn = pveKb.find((b) => b.render_data.label === '🔐 私聊看牌');
+  assert.ok(pveBtn, '人机局展示通用的[🔐 私聊看牌]');
+  assert.equal(pveBtn.action.enter, false, '人机局同样填入聊天框');
+  assert.deepEqual(Array.from(pveBtn.action.permission.specify_user_ids), ['QQ:pve-user'], '权限固定绑定单人玩家');
+  assert.ok(pveBtn.action.data.includes('当前手牌：'));
+
+  // 4. 玩家发送看牌指令（例如误发预填内容或主动查牌）安全走私信回传
+  const kbBeforeA = h.keyboardReplies.length;
+  await h.run('斗地主', ['看牌'], userA, group);
+  const replyA = h.keyboardReplies.slice(kbBeforeA).at(-1);
+  assert.equal(replyA.mode, 'private');
+  assert.ok(replyA.text.includes('你的手牌'));
+
+  // 5. 旁观者D在群聊看牌，提示未在席位
+  const kbBeforeD = h.keyboardReplies.length;
+  await h.run('斗地主', ['看牌'], userD, group);
+  const replyD = h.keyboardReplies.slice(kbBeforeD).at(-1);
+  assert.equal(replyD.mode, 'private');
+  assert.ok(/未在该牌桌的选手席/.test(replyD.text));
 });
 
 test('新玩家必须先注册且登记名不会被群名片覆盖', async () => {
@@ -619,8 +1483,8 @@ test('签到与赠礼发送专用图片数据且重复签到不重复奖励', as
   assert.equal(views[1].dailyScene.tier, 'basic');
   assert.equal(views[2].kind, 'gift');
   assert.equal(views[2].giftScene.mode, 'menu');
-  assert.equal(views[2].giftScene.gifts.length, 24);
-  assert.deepEqual(Array.from(new Set(views[2].giftScene.gifts.map((gift) => gift.category))).sort(), ['家具', '甜食', '生活用品', '零食', '饮品', '餐点'].sort());
+  assert.equal(views[2].giftScene.gifts.length, 32);
+  assert.deepEqual(Array.from(new Set(views[2].giftScene.gifts.map((gift) => gift.category))).sort(), ['家具', '甜食', '生活用品', '零食', '饮品', '餐点', '奢侈典藏', '奇迹科技'].sort());
   assert.equal(views[3].giftScene.mode, 'result');
   assert.equal(views[3].giftScene.category, '甜食');
   assert.equal(views[3].giftScene.item, '蛋糕');
@@ -994,8 +1858,9 @@ test('双色球单期超过20注时拒绝且不扣费', async () => {
 
 test('双色球每日任务只写开奖号码且不会主动发送消息', async () => {
   const h = createHarness({ now: new Date('2026-07-27T18:00:00+08:00').getTime() });
-  assert.equal(h.tasks.length, 1); assert.equal(h.tasks[0].type, 'daily'); assert.equal(h.tasks[0].schedule, '18:00');
-  const beforeReplies = h.replies.length; h.tasks[0].callback();
+  const lotteryTask = h.tasks.find((t) => t.key === 'affection-lottery-daily-draw') || h.tasks[0];
+  assert.ok(lotteryTask); assert.equal(lotteryTask.type, 'daily'); assert.equal(lotteryTask.schedule, '18:00');
+  const beforeReplies = h.replies.length; lotteryTask.callback();
   const draw = h.storedJson('aff.lottery.draw.v1:2026-07-27');
   assert.ok(draw); assert.equal(draw.red.length, 5); assert.ok(draw.blue >= 1 && draw.blue <= 4);
   assert.equal(h.replies.length, beforeReplies, '静默开奖不应调用任何回复API');
@@ -1181,6 +2046,129 @@ test('多笔借款递增扣好感并在余额达到345时逐笔归还', async ()
   assert.equal(profile.loan.totalRepaid, 390); assert.equal(profile.loan.totalAffectionRestored, 25);
 });
 
+test('借款在偿还之后下一笔扣除的好感往回调整一个档位并支持主动还款', async () => {
+  const h = createHarness(); const user = { id: 'QQ:loan-stepback', name: '档位测试员' };
+  const profileKey = await setProfileCoins(h, user, 100);
+  let profile = h.storedJson(profileKey); profile.affection = 100; h.ext.storageSet(profileKey, JSON.stringify(profile));
+
+  // 第1笔借款：首次扣20，outstanding变为1
+  await h.run('借款', ['申请'], user);
+  profile = h.storedJson(profileKey);
+  assert.equal(profile.coins, 250);
+  assert.equal(profile.affection, 80);
+  assert.equal(profile.loan.loans.length, 1);
+
+  // 第2笔借款：递增扣30（20+1*10），outstanding变为2，若再借将扣40
+  profile.coins = 100; h.ext.storageSet(profileKey, JSON.stringify(profile));
+  await h.run('借款', ['申请'], user);
+  profile = h.storedJson(profileKey);
+  assert.equal(profile.coins, 250);
+  assert.equal(profile.affection, 50);
+  assert.equal(profile.loan.loans.length, 2);
+
+  // 主动发送“.借款 还款”，偿还1笔195，outstanding由2降为1
+  // 好感恢复 floor(20 * 0.5) = 10，50 + 10 = 60
+  // 下一笔扣除好感往回调整一个档位：由40回调至30点（20 + 1*10）
+  profile.coins = 200; h.ext.storageSet(profileKey, JSON.stringify(profile));
+  await h.run('借款', ['还款'], user);
+  profile = h.storedJson(profileKey);
+  assert.equal(profile.coins, 5);
+  assert.equal(profile.affection, 60);
+  assert.equal(profile.loan.loans.length, 1);
+  assert.equal(profile.loan.lastSettlement.nextPenalty, 30);
+
+  // 再次申请借款：由于偿还后档位往回调了一档，本次扣除好感为30点（而非40点！）
+  profile.coins = 100; h.ext.storageSet(profileKey, JSON.stringify(profile));
+  await h.run('借款', ['申请'], user);
+  profile = h.storedJson(profileKey);
+  assert.equal(profile.coins, 250);
+  assert.equal(profile.affection, 30); // 60 - 30 = 30
+  assert.equal(profile.loan.loans.length, 2);
+});
+
+test('最低档好感度允许最后一次借贷并严厉提醒，之后拒绝借贷直到好感度回升', async () => {
+  const h = createHarness(); const user = { id: 'QQ:loan-lowest', name: '极度厌恶者' };
+  const profileKey = await setProfileCoins(h, user, 50);
+  let profile = h.storedJson(profileKey);
+  profile.affection = -150; // 最低档（厌恶：< -100）
+  h.ext.storageSet(profileKey, JSON.stringify(profile));
+
+  // 1. 查看借款状态：处于最低档但尚未借过最后一次，提示包含最后借贷机会警告
+  await h.run('借款', ['状态'], user);
+  let reply = h.replies.at(-1).text;
+  assert.ok(/最后借贷机会/.test(reply));
+
+  // 2. 处于最低档首次借款：允许借出，扣除好感，但标记 lastChanceUsed 并附带严厉警告
+  await h.run('借款', ['申请'], user);
+  reply = h.replies.at(-1).text;
+  profile = h.storedJson(profileKey);
+  assert.equal(profile.coins, 200); // 50 + 150
+  assert.equal(profile.affection, -170); // -150 - 20
+  assert.equal(profile.loan.loans.length, 1);
+  assert.equal(profile.loan.lastChanceUsed, true);
+  assert.ok(/严厉提醒|最后借贷机会|绝不会再借/.test(reply));
+
+  // 3. 再次申请借款（仍处于厌恶最低档，且已用尽最后一次机会）：彻底拒绝！
+  profile.coins = 50; h.ext.storageSet(profileKey, JSON.stringify(profile));
+  await h.run('借款', ['申请'], user);
+  reply = h.replies.at(-1).text;
+  profile = h.storedJson(profileKey);
+  assert.equal(profile.coins, 50); // 未发币
+  assert.equal(profile.affection, -170); // 未扣好感
+  assert.equal(profile.loan.loans.length, 1); // 未增借款
+  assert.ok(/借贷拒绝|借贷冻结/.test(reply));
+
+  // 4. 查看状态确认显示借贷冻结提示
+  await h.run('借款', ['状态'], user);
+  reply = h.replies.at(-1).text;
+  assert.ok(/借贷冻结/.test(reply));
+
+  // 5. 好感度回升至正常范围（>= -100）：解除限制，重置 lastChanceUsed
+  profile.affection = -80; // 回升至疏离档（>= -100）
+  h.ext.storageSet(profileKey, JSON.stringify(profile));
+  await h.run('借款', ['状态'], user);
+  profile = h.storedJson(profileKey);
+  assert.equal(profile.loan.lastChanceUsed, false);
+
+  // 6. 好感回升后再次申请借款：正常允许借款
+  await h.run('借款', ['申请'], user);
+  reply = h.replies.at(-1).text;
+  profile = h.storedJson(profileKey);
+  assert.equal(profile.coins, 200);
+  assert.equal(profile.loan.loans.length, 2);
+});
+
+test('官方Bot借款键盘自适应：最低档提示、冻结时隐藏申请、可还款时显示还款按钮', async () => {
+  const h = createHarness({ keyboard: true });
+  const user = { id: 'QQ:loan-kb', name: '按钮测试员' };
+  const profileKey = await setProfileCoins(h, user, 50);
+  let profile = h.storedJson(profileKey);
+  profile.affection = -150; // 最低档
+  h.ext.storageSet(profileKey, JSON.stringify(profile));
+
+  // 1. 最低档且未用最后机会：按钮显示“⚠️ 申请最后借款150”
+  await h.run('借款', ['状态'], user);
+  let buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /申请最后借款/.test(b.render_data.label)));
+
+  // 2. 借出最后一次借款
+  await h.run('借款', ['申请'], user);
+  profile = h.storedJson(profileKey);
+  assert.equal(profile.loan.lastChanceUsed, true);
+
+  // 3. 此时已用尽机会且仍处于最低档：申请借款按钮被隐藏
+  profile.coins = 50; h.ext.storageSet(profileKey, JSON.stringify(profile));
+  await h.run('借款', ['状态'], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(!buttons.some((b) => /申请.*借款/.test(b.render_data.label)));
+
+  // 4. 余额充足（>= 195）且有未还借款：展示立即归还借款按钮
+  profile.coins = 250; h.ext.storageSet(profileKey, JSON.stringify(profile));
+  await h.run('借款', ['状态'], user);
+  buttons = h.keyboardReplies.at(-1).keyboard.content.rows.flatMap((row) => row.buttons || []);
+  assert.ok(buttons.some((b) => /立即归还借款/.test(b.render_data.label)));
+});
+
 test('德州扑克人机局使用150筹码和25/50盲注', async () => {
   const h = createHarness();
   await h.run('yan', ['德州', '人机']);
@@ -1255,6 +2243,8 @@ test('德州扑克双方全押且一方筹码归零后才完成整场结算', as
   const key = `aff.room.v1:poker:${encodeURIComponent('QQ-Group:2001')}`;
   const room = h.storedJson(key);
   const bot = room.players.find((p) => p.isBot);
+  const player = room.players.find((p) => !p.isBot);
+  player.hand = [{ suit: 'D', rank: '2', value: 2 }, { suit: 'C', rank: '3', value: 3 }];
   bot.hand = [{ suit: 'S', rank: 'A', value: 14 }, { suit: 'H', rank: 'A', value: 14 }];
   h.ext.storageSet(key, JSON.stringify(room));
   await h.run('yan', ['德州', '全押']);
@@ -2263,7 +3253,7 @@ test('智力打工骑士与无赖按陈述逻辑验答且新题唯一解', async
     const result = []; for (let mask = 0; mask < Math.pow(2, puzzle.count) && result.length < limit; mask++) { const roles = Array.from({ length: puzzle.count }, (_, index) => (mask & Math.pow(2, index)) ? 'T' : 'F'); if (puzzle.rules.every((rule) => roles[rule.speaker] === (claim(rule, roles, puzzle.count) ? 'T' : 'F'))) result.push(roles); } return result;
   }
   const h = createHarness({ random: Math.random }); const key = `aff.work.session.v1:${encodeURIComponent('QQ:1001')}`;
-  for (let index = 0; index < 16; index++) { await h.run('打工', ['开始', '骑士与无赖']); const session = h.storedJson(key); assert.equal(solutions(session.puzzle).length, 1); }
+  for (let index = 0; index < 32; index++) { await h.run('打工', ['开始', '骑士与无赖']); const session = h.storedJson(key); const valid=solutions(session.puzzle); assert.equal(valid.length, 1); assert.equal(session.puzzle.answer,valid[0].map((role,i)=>`${i+1}${role}`).join('')); }
   h.ext.storageSet(key, JSON.stringify({ type: 'knights', startedAt: Date.now() - 1000, attemptsLeft: 1, wrongCount: 0, status: 'active', questionNo: 1, puzzle: {
     count: 5, answer: '1F2T3T4T5F', statements: [
       { speaker: 1, text: '1号说：5号是骑士。' }, { speaker: 2, text: '2号说：3号和我是一伙的。' }, { speaker: 3, text: '3号说：5号是无赖，1号是无赖。' }, { speaker: 4, text: '4号说：我现在说的是真话。' }, { speaker: 5, text: '5号说：3号和2号不是一伙的。' }
@@ -3689,7 +4679,7 @@ test('古墓夺宝末席诅咒令下一轮对应属性最高者最后选择', as
   assert.match(room.lastAction, /诅咒客3的重量最高，被诅咒推至末位/);
 });
 
-test('古墓夺宝四席封选碑令下一轮候选池变为4件且无吞噬物', async () => {
+test('古墓夺宝四席封选碑保留当前遗留物，下一轮四件全取后无吞噬物', async () => {
   const h = createHarness({ random: () => 0 }); const group = 'QQ-Group:tomb-pool-shrink';
   const users = Array.from({ length: 4 }, (_, index) => ({ id: `QQ:pool-${index}`, name: `封选客${index + 1}` }));
   await h.run('古墓', ['开房'], users[0], group); for (let index = 1; index < 4; index++) await h.run('古墓', ['加入'], users[index], group);
@@ -3700,7 +4690,10 @@ test('古墓夺宝四席封选碑令下一轮候选池变为4件且无吞噬物'
   ];
   h.ext.storageSet(key, JSON.stringify(room));
   for (let index = 0; index < 4; index++) await h.run('古墓', ['拿', String(index === 0 ? 1 : index + 1)], users[index], group);
-  room = h.storedJson(key); assert.equal(room.round, 2); assert.equal(room.treasures.length, 4); assert.equal(room.swallowed, null); assert.equal(room.nextTreasureCount, 5);
+  room = h.storedJson(key); assert.equal(room.round, 2); assert.equal(room.treasures.length, 4); assert.equal(room.swallowed.slot, 5); assert.equal(room.nextTreasureCount, 5);
+  const nextOrder = Array.from(room.order);
+  for (const index of nextOrder) { room = h.storedJson(key); const item = room.treasures.find(t => !t.claimedById); await h.run('古墓', ['拿', String(item.slot)], users[index], group); }
+  room = h.storedJson(key); assert.equal(room.round, 3); assert.equal(room.swallowed, null);
 });
 
 test('古墓夺宝耐久终局按四墓累计价值发放300与100，游客不留档', async () => {
@@ -4005,7 +4998,7 @@ test('恶魔轮盘赌收取100入场费，胜者返还200并按统一规则结�
 test('恶魔轮盘赌按模式倍率调整真实入场、返还和额外游戏币，不保留对决币', async () => {
   const h = createHarness({ random: () => 0.4 });
   async function settle(mode, suffix) {
-    const group = `QQ-Group:demon-mode-multiplier-${suffix}`; const loser = { id: `QQ:demon-mode-loser-${suffix}`, name: '倍率败者' }; const winner = { id: `QQ:demon-mode-winner-${suffix}`, name: '倍率胜者' };
+    const group = `QQ-Group:demon-mode-multiplier-${suffix}`; const loser = { id: `QQ:demon-mode-loser-${suffix}`, name: `倍率败者${suffix}` }; const winner = { id: `QQ:demon-mode-winner-${suffix}`, name: `倍率胜者${suffix}` };
     await h.run('恶魔', ['开房', mode], loser, group); await h.run('恶魔', ['加入'], winner, group); await h.run('恶魔', ['开始'], loser, group);
     const key = `aff.room.v1:demon:${encodeURIComponent(group)}`; const room = h.storedJson(key); room.players.find((p) => p.id === winner.id).damageDealt = 10; h.ext.storageSet(key, JSON.stringify(room));
     await h.run('恶魔', ['认输'], loser, group); return h.storedJson(`aff.profile.v1:${encodeURIComponent(winner.id)}`);
@@ -4394,4 +5387,664 @@ test('钓鱼牌人机局创建四席并使用红黑56张牌面', async () => {
   assert.ok(room.scent && (room.scent.color === 'red' || room.scent.color === 'black'));
   const view = (await h.run('钓鱼牌', [], user, group)).map((x) => x.text || '').join('\n');
   assert.match(view, /钓鱼牌/);
+});
+
+test('好感度商店菜单与快捷指令展示大模型及提示词商品', async () => {
+  const h = createHarness();
+  const user = { id: 'QQ:shop-user-1', name: '商店测试员' };
+  const group = 'QQ-Group:shop-group-1';
+  await setProfileCoins(h, user, 800, group);
+
+  // 测试 .yan 商店、.商店、.商城
+  const r1 = (await h.run('yan', ['商店'], user, group)).map((x) => x.text || '').join('\n');
+  assert.match(r1, /骰娘好感商城/);
+  assert.match(r1, /DeepSeek-V3/);
+  assert.match(r1, /\[代号: deepseek\]/);
+  assert.match(r1, /Claude 3.5 Sonnet/);
+  assert.match(r1, /★ 额外编写配置提示词 \[代号: 提示词\]/);
+  assert.match(r1, /游戏币: 800/);
+
+  const r2 = (await h.run('商店', [], user, group)).map((x) => x.text || '').join('\n');
+  assert.match(r2, /骰娘好感商城/);
+
+  const r3 = (await h.run('商城', [], user, group)).map((x) => x.text || '').join('\n');
+  assert.match(r3, /骰娘好感商城/);
+});
+
+test('骰主与管理员可配置提示词单价与好感加持', async () => {
+  const h = createHarness();
+  const normalUser = { id: 'QQ:normal-user', name: '普通用户', privilegeLevel: 0 };
+  const adminUser = { id: 'QQ:admin-user', name: '骰主管理员', privilegeLevel: 100 };
+  const group = 'QQ-Group:cfg-group';
+
+  // 普通玩家尝试配置被拦截
+  const rFail = (await h.run('yan', ['模型', '提示词', '150', '8'], normalUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(rFail, /权限不足/);
+
+  // 骰主配置提示词单价 150，好感 +8
+  const rOk = (await h.run('yan', ['模型', '提示词', '150', '8'], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(rOk, /提示词商品配置更新成功/);
+  assert.match(rOk, /单价: 150 游戏币/);
+  assert.match(rOk, /好感加持: \+8/);
+
+  // 商店菜单中价格与好感动态生效
+  const rStore = (await h.run('商店', [], normalUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(rStore, /价格: 150 游戏币\/次  \|  好感加持: \+8/);
+});
+
+test('骰主管理大模型商品库（添加、修改、删除与列表）', async () => {
+  const h = createHarness();
+  const normalUser = { id: 'QQ:normal-user-2', name: '普通用户2', privilegeLevel: 0 };
+  const adminUser = { id: 'QQ:admin-user-2', name: '骰主管理员2', privilegeLevel: 100 };
+  const group = 'QQ-Group:model-group';
+
+  // 普通用户无法添加
+  const r1 = (await h.run('yan', ['模型', '添加', 'qwen', '通义千问Max', '200', '10'], normalUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(r1, /权限不足/);
+
+  // 骰主添加新模型
+  const r2 = (await h.run('yan', ['模型', '添加', 'qwen', '通义千问Max', '200', '10'], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(r2, /大模型商品添加成功/);
+  assert.match(r2, /通义千问Max/);
+
+  let store = (await h.run('商店', [], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(store, /通义千问Max \[代号: qwen\]/);
+  assert.match(store, /价格: 200 游戏币\/次  \|  好感加持: \+10/);
+
+  // 骰主修改该模型
+  const r3 = (await h.run('yan', ['模型', '修改', 'qwen', '通义千问Turbo', '120', '6'], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(r3, /大模型商品修改成功/);
+
+  store = (await h.run('商店', [], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(store, /通义千问Turbo \[代号: qwen\]/);
+  assert.match(store, /价格: 120 游戏币\/次  \|  好感加持: \+6/);
+
+  // 骰主删除该模型
+  const r4 = (await h.run('yan', ['模型', '删除', 'qwen'], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(r4, /已成功删除模型商品【通义千问Turbo】/);
+
+  store = (await h.run('商店', [], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.doesNotMatch(store, /通义千问Turbo/);
+
+  // 骰主按显示名称删除默认模型 DeepSeek-V3
+  const rDelByName = (await h.run('yan', ['模型', '删除', 'DeepSeek-V3'], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(rDelByName, /已成功删除模型商品【DeepSeek-V3】/);
+
+  store = (await h.run('商店', [], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.doesNotMatch(store, /DeepSeek-V3/);
+
+  // 骰主按序号删除第1个（此时为 Claude 3.5 Sonnet）
+  const rDelByNum = (await h.run('yan', ['模型', '删除', '1'], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(rDelByNum, /已成功删除模型商品【Claude 3.5 Sonnet】/);
+
+  store = (await h.run('商店', [], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.doesNotMatch(store, /Claude 3\.5 Sonnet/);
+
+  // 骰主删除剩余默认模型 gpt4 与 gemini
+  await h.run('yan', ['模型', '删除', 'gpt4'], adminUser, group);
+  await h.run('yan', ['模型', '删除', 'gemini'], adminUser, group);
+
+  // 验证全部删除后列表展示“暂无在售大模型”，绝不自动复活默认模型
+  store = (await h.run('商店', [], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(store, /暂无在售大模型/);
+  assert.doesNotMatch(store, /DeepSeek-V3/);
+  assert.doesNotMatch(store, /Claude/);
+  assert.doesNotMatch(store, /GPT-4o/);
+  assert.doesNotMatch(store, /Gemini/);
+
+  // 骰主使用重置指令恢复默认模型
+  const rReset = (await h.run('yan', ['模型', '重置'], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(rReset, /已成功重置大模型商品库为系统默认配置/);
+
+  store = (await h.run('商店', [], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(store, /DeepSeek-V3/);
+  assert.match(store, /Claude 3\.5 Sonnet/);
+  assert.match(store, /GPT-4o/);
+  assert.match(store, /Gemini 2\.5 Flash/);
+});
+
+test('商店支持6个以上大模型的分页展示与翻页（支持页码/下一页/上一页及序号连续）', async () => {
+  const h = createHarness();
+  const adminUser = { id: 'QQ:admin-user-p', name: '分页管理员', privilegeLevel: 100 };
+  const group = 'QQ-Group:model-group-p';
+
+  // 目前有 4 个默认模型，再添加 4 个模型达到 8 个
+  await h.run('yan', ['模型', '添加', 'qwen', '通义千问Max', '200', '10'], adminUser, group);
+  await h.run('yan', ['模型', '添加', 'kimi', 'Kimi-K1.5', '180', '9'], adminUser, group);
+  await h.run('yan', ['模型', '添加', 'glm4', 'GLM-4-Plus', '150', '8'], adminUser, group);
+  await h.run('yan', ['模型', '添加', 'minimax', 'MiniMax-6.5', '100', '5'], adminUser, group);
+
+  // 查看第1页：应显示前6个模型（1. DeepSeek-V3 到 6. Kimi-K1.5），且提示第 1/2 页
+  const p1 = (await h.run('商店', [], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(p1, /第 1\/2 页/);
+  assert.match(p1, /1\. DeepSeek-V3/);
+  assert.match(p1, /6\. Kimi-K1\.5/);
+  assert.doesNotMatch(p1, /7\. GLM-4-Plus/);
+  assert.doesNotMatch(p1, /8\. MiniMax-6\.5/);
+
+  // 查看第2页：指令 .yan 商店 2，应显示后2个模型（7. GLM-4-Plus, 8. MiniMax-6.5）
+  const p2 = (await h.run('yan', ['商店', '2'], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(p2, /第 2\/2 页/);
+  assert.match(p2, /7\. GLM-4-Plus/);
+  assert.match(p2, /8\. MiniMax-6\.5/);
+  assert.doesNotMatch(p2, /1\. DeepSeek-V3/);
+
+  // 翻页指令：.yan 商店 上一页
+  const pPrev = (await h.run('yan', ['商店', '上一页'], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(pPrev, /第 1\/2 页/);
+  assert.match(pPrev, /1\. DeepSeek-V3/);
+
+  // 模型子指令查看：.yan 模型 列表 2
+  const pModel2 = (await h.run('yan', ['模型', '列表', '2'], adminUser, group)).map((x) => x.text || '').join('\n');
+  assert.match(pModel2, /第 2\/2 页/);
+  assert.match(pModel2, /7\. GLM-4-Plus/);
+});
+
+test('玩家购买大模型次数：扣币、好感加持与个人档案存储', async () => {
+  const h = createHarness();
+  const user = { id: 'QQ:buyer-1', name: '大模型买家' };
+  const group = 'QQ-Group:buy-group';
+  await setProfileCoins(h, user, 500, group); // 500金币，0好感
+
+  // 购买 3 次 deepseek (100币/次，+5好感/次) => 消耗300币，获得15好感
+  const rBuy = (await h.run('yan', ['购买', 'deepseek', '3'], user, group)).map((x) => x.text || '').join('\n');
+  assert.match(rBuy, /购买成功！【DeepSeek-V3】 x3/);
+  assert.match(rBuy, /消耗游戏币: 300 \(剩余: 200\)/);
+  assert.match(rBuy, /获得好感度: \+15/);
+  assert.match(rBuy, /该模型累计持有: 3 次/);
+
+  const profile = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(profile.coins, 200);
+  assert.equal(profile.affection, 15);
+  assert.equal(profile.logaiModelQuotas.deepseek, 3);
+
+  // 金币不足时购买拦截 (claude 300币，当前只有200币)
+  const rFail = (await h.run('购买', ['claude', '1'], user, group)).map((x) => x.text || '').join('\n');
+  assert.match(rFail, /购买失败：游戏币不足/);
+  assert.match(rFail, /差 100 游戏币/);
+
+  // 快捷指令 .购买 deepseek 1 (消耗100币，余100币，好感+5 => 20)
+  const rQuick = (await h.run('购买', ['deepseek'], user, group)).map((x) => x.text || '').join('\n');
+  assert.match(rQuick, /购买成功！【DeepSeek-V3】 x1/);
+  const p2 = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p2.coins, 100);
+  assert.equal(p2.affection, 20);
+  assert.equal(p2.logaiModelQuotas.deepseek, 4);
+});
+
+test('玩家购买额外编写提示词配额及个人档案总览展示', async () => {
+  const h = createHarness();
+  const user = { id: 'QQ:prompt-buyer', name: '提示词买家' };
+  const group = 'QQ-Group:prompt-group';
+  await setProfileCoins(h, user, 600, group);
+
+  // 购买 2 次提示词 (默认200币/次，+10好感/次) => 消耗400币，获得20好感
+  const rBuy = (await h.run('yan', ['购买', '提示词', '2'], user, group)).map((x) => x.text || '').join('\n');
+  assert.match(rBuy, /购买成功！【额外编写配置提示词】 x2/);
+  assert.match(rBuy, /消耗游戏币: 400 \(剩余: 200\)/);
+  assert.match(rBuy, /获得好感度: \+20/);
+  assert.match(rBuy, /提示词配额总持有: 2 次/);
+
+  // 再购买 1 次 deepseek
+  await h.run('购买', ['deepseek', '1'], user, group);
+
+  const profile = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(profile.coins, 100);
+  assert.equal(profile.logaiPromptQuota, 2);
+  assert.equal(profile.logaiModelQuotas.deepseek, 1);
+
+  // 查看 .yan 我的
+  const rMy = (await h.run('yan', ['我的'], user, group)).map((x) => x.text || '').join('\n');
+  assert.match(rMy, /【LogAI联动】大模型额度: deepseek x1 \| 提示词配额: 2次/);
+});
+
+test('SealAffectionBridge 跨插件接口调用、额度消耗与失败退款', async () => {
+  const h = createHarness();
+  const user = { id: 'QQ:bridge-user', name: '桥接用户' };
+  const group = 'QQ-Group:bridge-group';
+  await setProfileCoins(h, user, 1000, group);
+  await h.run('购买', ['deepseek', '2'], user, group);
+  await h.run('购买', ['提示词', '2'], user, group);
+
+  const bridge = h.globals.SealAffectionBridge;
+  assert.ok(bridge, 'Bridge 必须挂载');
+
+  const ctx = { player: { userId: user.id, name: user.name }, privilegeLevel: 0 };
+  const msg = { sender: { userId: user.id, nickname: user.name } };
+
+  // 1. 消耗模型配额
+  const consumeRes = bridge.consumeModelQuota(ctx, msg, 'deepseek');
+  assert.equal(consumeRes.ok, true);
+  assert.equal(consumeRes.remaining, 1);
+  assert.ok(consumeRes.receipt);
+
+  // 检查档案
+  let p = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p.logaiModelQuotas.deepseek, 1);
+
+  // 2. 模拟任务失败退款
+  const refundRes = bridge.refundModelQuota(ctx, msg, consumeRes.receipt);
+  assert.equal(refundRes, true);
+  p = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p.logaiModelQuotas.deepseek, 2, '退款后额度恢复为 2');
+
+  // 3. 消耗提示词配额
+  assert.equal(bridge.getPromptQuota(ctx, msg), 2);
+  const promptRes = bridge.consumePromptQuota(ctx, msg);
+  assert.equal(promptRes.ok, true);
+  assert.equal(promptRes.remaining, 1);
+  p = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p.logaiPromptQuota, 1);
+
+  // 退还提示词配额
+  assert.equal(bridge.refundPromptQuota(ctx, msg, promptRes.receipt), true);
+  p = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p.logaiPromptQuota, 2);
+
+  // 4. 骰主特权豁免
+  const masterCtx = { player: { userId: user.id, name: user.name }, privilegeLevel: 100 };
+  const masterRes = bridge.consumeModelQuota(masterCtx, msg, 'deepseek');
+  assert.equal(masterRes.ok, true);
+  assert.equal(masterRes.diceMaster, true);
+  p = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p.logaiModelQuotas.deepseek, 2, '骰主特权豁免扣减');
+});
+
+test('LogAI 与好感度插件联动：大模型调用校验、额度扣减、失败退款及额外提示词创建配额', async () => {
+  const h = createHarness();
+  const user = { id: 'QQ:logai-tester', name: '分析测试员', privilegeLevel: 0 };
+  const group = 'QQ-Group:logai-group';
+  await setProfileCoins(h, user, 1000, group);
+
+  // 加载 LogAI 插件
+  const logAiPath = path.resolve(__dirname, '../../人工智障Log分析器2_7.js');
+  const logAiCode = fs.readFileSync(logAiPath, 'utf8');
+
+  const logAiStorage = new Map();
+  const logAiConfigs = new Map();
+  const logAiReplies = [];
+
+  const logAiExt = {
+    name: '人工智障Log分析器',
+    author: 'Codex',
+    version: '2.7.0',
+    cmdMap: {},
+    storageGet(k) { return logAiStorage.get(k) || ''; },
+    storageSet(k, v) { logAiStorage.set(k, String(v)); }
+  };
+
+  let mockStatusResponse = { status: 'done', image_count: 1 };
+  let mockSubmitResponse = { status: 'ok', id: 'job-123' };
+  let submittedPayload = null;
+
+  const logAiFetch = async (url, options) => {
+    if(url.includes('/api/submission/capabilities')){const data={submissions:'v1',cancel_tombstones:true,durable_results:true,inline_prompts:true};return {ok:true,text:async()=>JSON.stringify(data)};}
+    if(url.includes('/api/submission/status')){const data={status:'ok',operation_status:mockSubmitResponse.status==='error'?'rejected':mockStatusResponse.status};return {ok:true,text:async()=>JSON.stringify(data)};}
+    if (url.includes('/api/submit')) {
+      submittedPayload = JSON.parse(options.body);
+      const data = mockSubmitResponse;
+      return { ok: true, json: async () => data, text: async () => JSON.stringify(data) };
+    }
+    if (url.includes('/api/status')) {
+      const data = mockStatusResponse;
+      return { ok: true, json: async () => data, text: async () => JSON.stringify(data) };
+    }
+    if (url.includes('/get_stranger_info')) {
+      const data = { status: 'ok', data: { nickname: user.name } };
+      return { ok: true, json: async () => data, text: async () => JSON.stringify(data) };
+    }
+    return { ok: true, json: async () => ({}), text: async () => '{}' };
+  };
+
+  const logAiSeal = {
+    ext: {
+      find: (name) => name === '人工智障Log分析器' ? logAiExt : (h.seal.ext.find(name)),
+      new: () => logAiExt,
+      register() {},
+      newCmdItemInfo: () => ({}),
+      newCmdExecuteResult: (solved) => ({ solved }),
+      registerIntConfig(e, k, v) { if (!logAiConfigs.has(k)) logAiConfigs.set(k, v); },
+      registerStringConfig(e, k, v) { if (!logAiConfigs.has(k)) logAiConfigs.set(k, v); },
+      registerBoolConfig(e, k, v) { if (!logAiConfigs.has(k)) logAiConfigs.set(k, v); },
+      getIntConfig: (e, k) => logAiConfigs.get(k),
+      getStringConfig: (e, k) => logAiConfigs.get(k),
+      getBoolConfig: (e, k) => logAiConfigs.get(k)
+    },
+    replyToSender(ctx, msg, text) { logAiReplies.push({ mode: 'sender', text }); },
+    replyPerson(ctx, msg, text) { logAiReplies.push({ mode: 'private', text }); },
+    format(ctx, text) { return text; }
+  };
+
+  const logAiGlobals = {
+    seal: logAiSeal,
+    console,
+    setTimeout,
+    clearTimeout,
+    fetch: logAiFetch,
+    Math,
+    Date,
+    SealAffectionBridge: h.globals.SealAffectionBridge
+  };
+
+  vm.runInNewContext(logAiCode, logAiGlobals, { filename: logAiPath });
+  const logAiCmd = logAiExt.cmdMap.logai;
+  assert.ok(logAiCmd, 'LogAI 指令必须注册成功');
+
+  async function dispatchLogAi(args, u = user) {
+    const before = logAiReplies.length;
+    const ctx = {
+      player: { userId: u.id, name: u.name },
+      group: { groupId: group },
+      isPrivate: false,
+      privilegeLevel: u.privilegeLevel || 0
+    };
+    const msg = { sender: { userId: u.id, nickname: u.name }, messageType: 'group', groupId: group };
+    const cmdArgs = { command: 'logai', args, at: [], rawArgs: args.join(' '), getArgN(n) { return args[n - 1] || ''; } };
+    await logAiCmd.solve(ctx, msg, cmdArgs);
+    return logAiReplies.slice(before).map(r => r.text).join('\n');
+  }
+
+  // 1. 测试 .logai 商店 指令镜像输出好感度商城
+  const storeOutput = await dispatchLogAi(['商店']);
+  assert.match(storeOutput, /骰娘好感商城/);
+  assert.match(storeOutput, /DeepSeek-V3/);
+
+  // 2. 测试没有额度时使用 .logai deepseek http://example.com/log.txt 拦截
+  const failLog = await dispatchLogAi(['deepseek', 'http://example.com/log.txt']);
+  assert.match(failLog, /大模型调用额度不足/);
+  assert.match(failLog, /剩余调用额度为 0 次/);
+
+  // 3. 玩家在好感度插件中购买 1 次 deepseek
+  await h.run('购买', ['deepseek', '1'], user, group);
+  let p = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p.logaiModelQuotas.deepseek, 1);
+
+  // 4. 再次调用 .logai deepseek http://example.com/log.txt，成功扣减并注入 backup_model
+  const okLog = await dispatchLogAi(['deepseek', 'http://example.com/log.txt']);
+  assert.match(okLog, /调用大模型：DeepSeek-V3（代号：deepseek · 剩余额度：0次）/);
+  assert.equal(submittedPayload.backup_model, 'DeepSeek-V3');
+  p = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p.logaiModelQuotas.deepseek, 0, '调用成功后额度扣除为 0');
+
+  // 5. 模拟后端异常时自动退款
+  await h.run('购买', ['deepseek', '1'], user, group); // 再买1次
+  mockSubmitResponse = { status: 'error', msg: 'backend failed' };
+  const errLog = await dispatchLogAi(['deepseek', 'http://example.com/log.txt']);
+  assert.match(errLog, /提交失败/);
+  p = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p.logaiModelQuotas.deepseek, 1, '任务失败额度自动回滚退款');
+
+  // 6. 测试自定义配置提示词限额与额外购买配额
+  // 创建第一个配置（使用今日基础 1 次额度）
+  const add1 = await dispatchLogAi(['配置', '添加', '测试配置1', '提示词内容1']);
+  assert.match(add1, /已成功保存自定义配置：【测试配置1】/);
+
+  // 尝试创建第二个配置（在没有购买额外额度时被拦截）
+  const add2Fail = await dispatchLogAi(['配置', '添加', '测试配置2', '提示词内容2']);
+  assert.match(add2Fail, /普通用户每天基础仅限创建 1 个全新配置（今日已用完）/);
+
+  // 购买 1 次额外提示词配额
+  await h.run('购买', ['提示词', '1'], user, group);
+  p = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p.logaiPromptQuota, 1);
+
+  // 再次创建第二个配置：成功消耗 1 次额外额度并放行
+  const add2Ok = await dispatchLogAi(['配置', '添加', '测试配置2', '提示词内容2']);
+  assert.match(add2Ok, /已成功保存自定义配置：【测试配置2】/);
+  assert.match(add2Ok, /本次创建已消耗 1 次额外编写提示词配额/);
+  p = h.storedJson(`aff.profile.v1:${encodeURIComponent(user.id)}`);
+  assert.equal(p.logaiPromptQuota, 0, '创建后额外配额扣除为 0');
+
+  // 7. 测试关闭联动好感度插件选项时，不进行额度扣除与限制
+  logAiConfigs.set('是否联动好感度插件', false);
+  mockSubmitResponse = { status: 'ok', id: 'job-456' };
+  mockStatusResponse = { status: 'done', image_count: 1 };
+  const unlinkedLog = await dispatchLogAi(['deepseek', 'http://example.com/log.txt']);
+  assert.doesNotMatch(unlinkedLog, /大模型调用额度不足/);
+  assert.equal(submittedPayload.backup_model, 'DeepSeek-V3');
+});
+
+test('换号纯OpenID账户找回：方案1（用户自助核验找回）与方案2（骰主管理搜索与迁移）', async () => {
+  const h = createHarness({ autoRegister: false });
+
+  // 1. 在存储中预置一个旧 Bot 账号下的历史档案
+  const oldUserId = 'OpenQQ:oldbot123-userabc';
+  const oldProfile = {
+    id: oldUserId,
+    name: '旧爱丽丝',
+    registered: true,
+    coins: 3800,
+    affection: 260,
+    createdAt: 1785000000000,
+    lastSign: '2026-08-15',
+    stats: {
+      fishing: {
+        fishDex: { 'clownfish': 3, 'salmon': 1 },
+        biggestFish: { name: '巨型大马哈鱼', size: 135 }
+      },
+      poker: { plays: 15, wins: 8 }
+    }
+  };
+  h.ext.storageSet(`aff.profile.v1:${encodeURIComponent(oldUserId)}`, JSON.stringify(oldProfile));
+  h.ext.storageSet('aff.registry.v1', JSON.stringify({
+    ids: [oldUserId],
+    names: { [oldUserId]: '旧爱丽丝' }
+  }));
+
+  // 2. 模拟新 Bot 下的全新 OpenID 用户（未绑定 QQ，未注册）
+  const newUserId = 'OpenQQ:newbot456-userxyz';
+  const newUser = { id: newUserId, name: '未绑定新号' };
+
+  // 测试未注册用户直接发送常规指令，收到建立档案卡片，并包含找回提示
+  const regCheck = await h.runRaw('好感', [], newUser);
+  assert.match(regCheck[0].text, /建立专属档案/);
+  assert.match(regCheck[0].text, /更换官方Bot丢失旧数据？发送【\.好感 找回 <原昵称>】即可自助找回/);
+
+  // 3. 方案1：发起找回
+  const recReply = await h.runRaw('好感', ['找回', '旧爱丽丝'], newUser);
+  assert.match(recReply[0].text, /核验历史档案特征/);
+  assert.match(recReply[0].text, /历史游戏币：3800/);
+  assert.match(recReply[0].text, /历史好感度：260/);
+  assert.match(recReply[0].text, /图鉴2种·巨物巨型大马哈鱼\(135cm\)/);
+
+  // 提取验证码
+  const codeMatch = recReply[0].text.match(/【\s*(\d{4})\s*】/);
+  assert.ok(codeMatch, '应生成4位数字验证码');
+  const code = codeMatch[1];
+
+  // 验证输入错误验证码时被拦截
+  const errConfirm = await h.runRaw('好感', ['确认找回', '0000'], newUser);
+  assert.match(errConfirm[0].text, /验证码不匹配/);
+
+  // 输入正确验证码完成找回与合并
+  const okConfirm = await h.runRaw('好感', ['确认找回', code], newUser);
+  assert.match(okConfirm[0].text, /账户找回并合并成功/);
+  assert.match(okConfirm[0].text, /当前游戏币总额：3800/);
+  assert.match(okConfirm[0].text, /当前好感度总额：260/);
+
+  // 验证当前新用户的存储数据
+  const mergedProfile = h.storedJson(`aff.profile.v1:${encodeURIComponent(newUserId)}`);
+  assert.equal(mergedProfile.name, '旧爱丽丝');
+  assert.equal(mergedProfile.registered, true);
+  assert.equal(mergedProfile.coins, 3800);
+  assert.equal(mergedProfile.affection, 260);
+  assert.equal(mergedProfile.stats.fishing.biggestFish.size, 135);
+
+  // 验证旧账号被打上已迁移标记，无法被再次找回
+  const anotherUser = { id: 'OpenQQ:newbot456-other', name: '路人' };
+  const repeatRec = await h.runRaw('好感', ['找回', '旧爱丽丝'], anotherUser);
+  assert.match(repeatRec[0].text, /未找到待认领档案/);
+
+  // 4. 方案2：管理员/骰主管理指令测试
+  const masterUser = { id: 'QQ:99999', name: 'Master骰主', privilegeLevel: 100 };
+  const normalUser = { id: 'QQ:88888', name: '普通玩家', privilegeLevel: 0 };
+
+  // 普通权限被拒绝
+  const denyAdmin = await h.runRaw('好感', ['管理', '搜索', '旧爱丽丝'], normalUser);
+  assert.match(denyAdmin[0].text, /权限不足/);
+
+  // 骰主执行搜索
+  const adminSearch = await h.runRaw('好感', ['管理', '搜索', '旧爱丽丝'], masterUser);
+  assert.match(adminSearch[0].text, /旧爱丽丝/);
+  assert.match(adminSearch[0].text, /已迁移/);
+
+  // 骰主迁移另一个孤立账号
+  const orphanId = 'OpenQQ:oldbot123-orphan';
+  h.ext.storageSet(`aff.profile.v1:${encodeURIComponent(orphanId)}`, JSON.stringify({
+    id: orphanId, name: '孤儿账号', registered: true, coins: 666, affection: 88
+  }));
+  h.ext.storageSet('aff.registry.v1', JSON.stringify({
+    ids: [oldUserId, orphanId],
+    names: { [oldUserId]: '旧爱丽丝', [orphanId]: '孤儿账号' }
+  }));
+
+  const targetPlayer = { id: 'OpenQQ:newbot456-target', name: '受赠玩家' };
+  const adminMigrate = await h.runRaw('好感', ['管理', '迁移', '孤儿账号', targetPlayer.id], masterUser);
+  assert.match(adminMigrate[0].text, /管理迁移执行成功/);
+  assert.match(adminMigrate[0].text, /合并后游戏币：666/);
+
+  const targetStored = h.storedJson(`aff.profile.v1:${encodeURIComponent(targetPlayer.id)}`);
+  assert.equal(targetStored.coins, 666);
+  assert.equal(targetStored.affection, 88);
+});
+
+test('换号纯OpenID账户找回：多重名序号选择、过期拦截与母指令别名兼容性', async () => {
+  const h = createHarness({ autoRegister: false });
+
+  // 1. 创建两个同名的旧档案（来自旧 Bot）
+  const id1 = 'OpenQQ:oldbot1-user1';
+  const id2 = 'OpenQQ:oldbot1-user2';
+  h.ext.storageSet(`aff.profile.v1:${encodeURIComponent(id1)}`, JSON.stringify({
+    id: id1, name: '同名玩家', registered: true, coins: 1000, affection: 50, lastSign: '2026-05-01'
+  }));
+  h.ext.storageSet(`aff.profile.v1:${encodeURIComponent(id2)}`, JSON.stringify({
+    id: id2, name: '同名玩家', registered: true, coins: 5000, affection: 300, lastSign: '2026-08-20'
+  }));
+  h.ext.storageSet('aff.registry.v1', JSON.stringify({
+    ids: [id1, id2],
+    names: { [id1]: '同名玩家', [id2]: '同名玩家' }
+  }));
+
+  const curUser = { id: 'OpenQQ:newbot2-curr', name: '新用户' };
+
+  // 2. 使用 .注册 找回 同名玩家 发起，提示多档案列表
+  const multiReply = await h.runRaw('注册', ['找回', '同名玩家'], curUser);
+  assert.match(multiReply[0].text, /找到 2 个名为“同名玩家”的历史档案/);
+  assert.match(multiReply[0].text, /请输入【\.好感 找回 同名玩家 序号】/);
+
+  // 3. 使用 .yan 找回 同名玩家 1 选择最新的第1个档案（5000币）
+  const pickReply = await h.runRaw('yan', ['找回', '同名玩家', '1'], curUser);
+  assert.match(pickReply[0].text, /核验历史档案特征/);
+  assert.match(pickReply[0].text, /历史游戏币：5000/);
+  assert.match(pickReply[0].text, /历史好感度：300/);
+
+  const codeMatch = pickReply[0].text.match(/【\s*(\d{4})\s*】/);
+  assert.ok(codeMatch);
+  const code = codeMatch[1];
+
+  // 4. 模拟时间流逝6分钟（验证码5分钟失效）
+  h.clock.now += 6 * 60 * 1000;
+  const expiredReply = await h.runRaw('yan', ['确认找回', code], curUser);
+  assert.match(expiredReply[0].text, /找回已过期或未发起/);
+
+  // 5. 重新发起并立即确认
+  const rePick = await h.runRaw('好感', ['找回', '同名玩家', '1'], curUser);
+  const newCode = rePick[0].text.match(/【\s*(\d{4})\s*】/)[1];
+  const okReply = await h.runRaw('好感', ['确认找回', newCode], curUser);
+  assert.match(okReply[0].text, /账户找回并合并成功/);
+
+  const p = h.storedJson(`aff.profile.v1:${encodeURIComponent(curUser.id)}`);
+  assert.equal(p.coins, 5000);
+  assert.equal(p.affection, 300);
+
+  // 6. 测试管理员使用 @某人 语法进行迁移
+  const master = { id: 'QQ:10001', name: 'Master', privilegeLevel: 100 };
+  const targetRecipient = { id: 'OpenQQ:newbot2-recipient', name: '受赠者' };
+  const ext = h.ext;
+  const cmd = ext.cmdMap['好感'];
+  const atCtx = {
+    player: { userId: master.id, name: master.name },
+    group: { groupId: 'QQ-Group:999' }, isPrivate: false,
+    privilegeLevel: 100
+  };
+  const atMsg = { sender: { userId: master.id, nickname: master.name }, messageType: 'group', groupId: 'QQ-Group:999' };
+  const atCmdArgs = {
+    command: '好感',
+    args: ['管理', '迁移', id1],
+    at: [{ userId: targetRecipient.id }],
+    getArgN(n) { return (['管理', '迁移', id1])[n - 1] || ''; }
+  };
+  await cmd.solve(atCtx, atMsg, atCmdArgs);
+  const pRecipient = h.storedJson(`aff.profile.v1:${encodeURIComponent(targetRecipient.id)}`);
+  assert.equal(pRecipient.coins, 1000);
+  assert.equal(pRecipient.affection, 50);
+});
+
+test('换号纯OpenID账户找回：用户自行注册后的事后找回合并与事前同名智能拦截', async () => {
+  const h = createHarness({ autoRegister: false });
+
+  // 预置旧 Bot 历史档案
+  const oldId = 'OpenQQ:oldbot888-alice';
+  h.ext.storageSet(`aff.profile.v1:${encodeURIComponent(oldId)}`, JSON.stringify({
+    id: oldId, name: '爱丽丝', registered: true, coins: 4200, affection: 180,
+    stats: { poker: { plays: 10, wins: 5 } }
+  }));
+  h.ext.storageSet('aff.registry.v1', JSON.stringify({
+    ids: [oldId], names: { [oldId]: '爱丽丝' }
+  }));
+
+  // 场景 A：新用户尝试输入 .注册 爱丽丝（未带确认参数），触发事前智能拦截并获得验证码
+  const userA = { id: 'OpenQQ:newbot999-userA', name: '玩家A' };
+  const proactiveReply = await h.runRaw('注册', ['爱丽丝'], userA);
+  assert.match(proactiveReply[0].text, /检测到可继承的历史档案/);
+  assert.match(proactiveReply[0].text, /历史游戏币：4200/);
+  assert.match(proactiveReply[0].text, /历史好感度：180/);
+  const codeA = proactiveReply[0].text.match(/确认找回\s+(\d{4})/)[1];
+
+  // 玩家A通过事前拦截的验证码直接找回
+  const confirmA = await h.runRaw('好感', ['确认找回', codeA], userA);
+  assert.match(confirmA[0].text, /账户找回并合并成功/);
+  const pA = h.storedJson(`aff.profile.v1:${encodeURIComponent(userA.id)}`);
+  assert.equal(pA.name, '爱丽丝');
+  assert.equal(pA.coins, 4200);
+  assert.equal(pA.affection, 180);
+
+  // 预置第二个旧档案用于场景 B
+  const oldBobId = 'OpenQQ:oldbot888-bob';
+  h.ext.storageSet(`aff.profile.v1:${encodeURIComponent(oldBobId)}`, JSON.stringify({
+    id: oldBobId, name: '老鲍勃', registered: true, coins: 8000, affection: 500,
+    stats: { fishing: { biggestFish: { name: '白化鲟鱼', size: 210 } } }
+  }));
+  const currentReg = h.storedJson('aff.registry.v1');
+  currentReg.ids.push(oldBobId);
+  currentReg.names[oldBobId] = '老鲍勃';
+  h.ext.storageSet('aff.registry.v1', JSON.stringify(currentReg));
+
+  // 场景 B：用户自行注册了一个临时账号，玩了一下发现丢号了，然后再去发起找回
+  const userB = { id: 'OpenQQ:newbot999-userB', name: '玩家B' };
+  // 1. 自行注册为“临时新号”
+  const regB = await h.runRaw('注册', ['临时新号'], userB);
+  assert.match(regB[0].text, /收好了新档案/);
+  let pB = h.storedJson(`aff.profile.v1:${encodeURIComponent(userB.id)}`);
+  assert.equal(pB.name, '临时新号');
+  assert.equal(pB.coins, 500); // 初始500币
+
+  // 2. 用户发现号丢了，使用 .好感 找回 老鲍勃
+  const recB = await h.runRaw('好感', ['找回', '老鲍勃'], userB);
+  assert.match(recB[0].text, /核验历史档案特征/);
+  assert.match(recB[0].text, /历史游戏币：8000/);
+  assert.match(recB[0].text, /历史好感度：500/);
+  const codeB = recB[0].text.match(/【\s*(\d{4})\s*】/)[1];
+
+  // 3. 用户确认找回
+  const okB = await h.runRaw('好感', ['确认找回', codeB], userB);
+  assert.match(okB[0].text, /账户找回并合并成功/);
+  assert.match(okB[0].text, /已将临时昵称“临时新号”恢复为原昵称/);
+
+  // 4. 验证合并结果：500初始赠币被扣除合并，金币准确保留8000，好感保留500，名字恢复为老鲍勃
+  pB = h.storedJson(`aff.profile.v1:${encodeURIComponent(userB.id)}`);
+  assert.equal(pB.name, '老鲍勃');
+  assert.equal(pB.coins, 8000);
+  assert.equal(pB.affection, 500);
+  assert.equal(pB.stats.fishing.biggestFish.size, 210);
 });

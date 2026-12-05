@@ -1,0 +1,29 @@
+// Paste into SealDice JS debug console. Read only; no message or asset mutation.
+(function () {
+  const ext = seal.ext.find('骰娘好感度（小游戏合集）');
+  if (!ext) { console.log('[AffStorageCheck] extension missing'); return; }
+  const report = { version: ext.version, checked: 0, cycles: [], truncated: [], readErrors: [] };
+  let registry;
+  try { registry = JSON.parse(ext.storageGet('aff.registry.v1') || '{}'); }
+  catch (error) { console.log('[AffStorageCheck] registry unreadable', String(error)); return; }
+  const ids = Array.isArray(registry.ids) ? registry.ids : [];
+  // For an affected old identity removed from the registry, add its ID here.
+  const extraIds = [];
+  Array.from(new Set(ids.concat(extraIds))).slice(0, 5000).forEach(function (id) {
+    if (typeof id !== 'string') return;
+    report.checked++;
+    const chain = [], seen = new Set();
+    let current = id;
+    try {
+      for (let step = 0; step < 100; step++) {
+        if (seen.has(current)) { report.cycles.push({ start: id, chain: chain.concat(current) }); return; }
+        seen.add(current); chain.push(current);
+        const next = ext.storageGet('aff.identity.migrated.v1:' + encodeURIComponent(current));
+        if (!next) return;
+        current = next;
+      }
+      report.truncated.push({ start: id, chain: chain });
+    } catch (error) { report.readErrors.push({ start: id, error: String(error) }); }
+  });
+  console.log('[AffStorageCheck]', JSON.stringify(report));
+})();

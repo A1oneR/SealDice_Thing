@@ -1,0 +1,54 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),vm=require('node:vm');
+process.env.AFF_ESTATE_DATA_DIR=fs.mkdtempSync(path.join(os.tmpdir(),'external-http-'));
+const {server,estateProfiles}=require('../renderer/server');
+function plugin() {
+  const storage=new Map(),configs=new Map(),extensions=new Map();let lose=0;
+  const ext={find:n=>extensions.get(n),new:name=>({name,cmdMap:{},storageGet:k=>storage.get(k)||'',storageSet:(k,v)=>storage.set(k,String(v))}),register:e=>extensions.set(e.name,e),newCmdItemInfo:()=>({}),newCmdExecuteResult:()=>({}),registerTask(){}};
+  for(const type of ['Int','String','Bool','Option','Template','Float']){ext['register'+type+'Config']=(e,k,v)=>configs.set(k,v);ext['get'+type+'Config']=(e,k)=>configs.get(k);}
+  const source=fs.readFileSync(path.join(__dirname,'../骰娘好感度小游戏合集2.js'),'utf8').replace(/\}\)\(\);\s*$/,'globalThis.api={loadProfile,saveProfile,handleEstateWebLogin,reconcileExternalEconomy};})();');
+  const context=vm.createContext({seal:{ext,replyToSender(){},replyPerson(){},format:(c,t)=>t},console,setTimeout,clearTimeout,fetch:async(url,opts)=>{const res=await fetch(url,opts);if(lose && url.endsWith('/plugin-economy')){lose--;await res.arrayBuffer();throw Error('response lost after commit');}return res;}});
+  new vm.Script(source).runInContext(context);configs.set('启用图片输出',false);
+  return {storage,configs,extensions,api:context.api,bridge:context.SealAffectionBridge,lose:n=>lose=n};
+}
+test('真实HTTP外部桥接：QQ额度与网页共用、网络不明消费补偿、重试退款及防自增资产',async t=>{
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r));});
+  const base='http://127.0.0.1:'+server.address().port,h=plugin();h.configs.set('图片服务地址',base);
+  const p=h.api.loadProfile('QQ:external-http','外部消费员');Object.assign(p,{name:'外部消费员',registered:true,coins:10000,logaiPromptQuota:2,logaiModelQuotas:{deepseek:2},syncVersion:1});h.api.saveProfile(p);
+  const ctx={isPrivate:true,player:{userId:p.id,name:p.name}},msg={sender:{userId:p.id,nickname:p.name}};
+  await h.api.handleEstateWebLogin(ctx,msg,['网页','654321'],p);
+  const login=await(await fetch(base+'/api/estate/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:p.name,code:'654321'})})).json();assert.ok(login.ok);
+  const key=h.storage.get('aff.estate.webSecret.v1'),headers={'Content-Type':'application/json','x-session-token':login.token};
+  const post=(route,body,auth=headers)=>fetch(base+route,{method:'POST',headers:auth,body:JSON.stringify(body)});
+  assert.equal((await post('/api/estate/plugin-economy',{profile:p,args:['reward','500','5'],requestId:'spoofed-reward-1'})).status,403);
+  assert.equal((await post('/api/estate/command',{domain:'external',args:['reward','500','5'],requestId:'browser-reward-1'})).status,400);
+  const used=await h.bridge.consumeModelQuotaAsync(ctx,msg,'deepseek','qq-quota-0001');assert.equal(used.ok,true);assert.equal(estateProfiles.get(p.id).logaiModelQuotas.deepseek,1);
+  assert.equal(h.bridge.consumeModelQuota(ctx,msg,'deepseek').reason,'async_bridge_required');
+  await post('/api/estate/command',{domain:'buy',args:['deepseek','2'],requestId:'web-buy-0001'});
+  assert.equal((await h.bridge.getStoreDataAsync(ctx,msg)).user.modelQuotas.deepseek,3);
+  assert.equal(await h.bridge.refundModelQuotaAsync(ctx,msg,used.receipt),true);
+  assert.equal(await h.bridge.refundModelQuotaAsync(ctx,msg,used.receipt),false);
+  assert.equal(estateProfiles.get(p.id).logaiModelQuotas.deepseek,4);
+  const before=estateProfiles.get(p.id).logaiPromptQuota;h.lose(2);
+  const unknown=await h.bridge.consumePromptQuotaAsync(ctx,msg,'qq-uncertain-prompt');assert.equal(unknown.reason,'result_unknown');assert.equal(estateProfiles.get(p.id).logaiPromptQuota,before-1);
+  assert.equal(JSON.parse(h.storage.get('aff.estate.economy.pending.v1')).length,1);
+  await h.api.reconcileExternalEconomy();assert.equal(estateProfiles.get(p.id).logaiPromptQuota,before);assert.equal(JSON.parse(h.storage.get('aff.estate.economy.pending.v1')).length,0);
+  await h.api.reconcileExternalEconomy();assert.equal(estateProfiles.get(p.id).logaiPromptQuota,before);
+  h.lose(2);
+  const longId='l'.repeat(100),longUnknown=await h.bridge.consumePromptQuotaAsync(ctx,msg,longId);
+  assert.equal(longUnknown.reason,'result_unknown');await h.api.reconcileExternalEconomy();
+  assert.equal(estateProfiles.get(p.id).logaiPromptQuota,before,'Maximum length request IDs can also recover and refund');
+  assert.equal(JSON.parse(h.storage.get('aff.estate.economy.pending.v1')).length,0);
+  const reward=await h.bridge.rewardAsync(ctx,msg,200,5,'FUT获胜','fut-reward-0001');assert.equal(reward.added,200);await h.bridge.rewardAsync(ctx,msg,200,5,'FUT获胜','fut-reward-0001');
+  assert.equal(estateProfiles.get(p.id).coins,10000-200+200);assert.equal(estateProfiles.get(p.id).affection,15);
+  assert.equal((await post('/api/estate/plugin-economy',{profile:p,args:['model-consume','deepseek'],requestId:'privileged-master-1',diceMaster:true},{'Content-Type':'application/json','x-estate-plugin-key':key})).status,200);
+  assert.equal(h.extensions.get('骰娘好感度（小游戏合集）').cmdMap['成就'],undefined);
+  const main=h.extensions.get('骰娘好感度（小游戏合集）').cmdMap.yan;
+  const qqCommand=(command,args)=>main.solve(ctx,msg,{command,at:[],getArgN:i=>args[i-1]||''});
+  const balanceBefore=estateProfiles.get(p.id).coins;
+  await qqCommand('21点',['人机']);
+  assert.equal(estateProfiles.get(p.id).coins,balanceBefore-100,'Real QQ dispatch uses backend transaction');
+  assert.ok(Object.keys(JSON.parse(fs.readFileSync(path.join(process.env.AFF_ESTATE_DATA_DIR,'estate_rules_world.json'),'utf8')).storage).some(k=>k.startsWith('aff.room.v1:blackjack:')));
+  const denied=await post('/api/estate/command',{domain:'qqGame',args:['blackjack','放弃'],requestId:'browser-spoof-qqgame01'});assert.equal(denied.status,400);
+  await qqCommand('21点',['放弃']);assert.equal(estateProfiles.get(p.id).stats.blackjack.plays,1);
+});
