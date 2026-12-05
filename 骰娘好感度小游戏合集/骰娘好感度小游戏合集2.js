@@ -1,11 +1,10 @@
 // ==UserScript==
 // @name         骰娘好感度（小游戏合集）
-// @author       Codex, Air
+// @author       Codex, AGY, Air
 // @version      1.50.8
 // @description  包含德州扑克、RE7二十一点、亡命神抽、Farkle、爱赢一切、古墓夺宝、视频扑克、钓鱼、竞拍之王、签到、投喂、排行榜与四只刀扑克的养成小游戏合集。
 // @timestamp    1786204800
 // @license      Apache-2.0
-// @sealVersion  1.4.5
 // ==/UserScript==
 
 (function () {
